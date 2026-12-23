@@ -17,6 +17,9 @@ pub struct Encoder {
     next: u64 = 0
     /// Frame times are sent relative to this, so they stay small.
     base: i64
+    codec: u64
+    /// When the last keyframe was asked for.
+    key_at: i64 = 0
     pub width: u32
     pub height: u32
     pub hevc: bool
@@ -114,14 +117,13 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, hevc: bool, b
     ok(Call.i3(method(mft, IMFTransform_SetInputType), mft, 0, input, 0), "set the encoder's input to ${w}x${h} at ${fps} fps")?
     release(out)
     release(input)
-    release(codec)
 
     let events = some(query(mft, IID_IMFMediaEventGenerator), "the encoder's events")?
     let _ = Call.i2(method(mft, IMFTransform_ProcessMessage), mft, 0, 0)
     ok(Call.i2(method(mft, IMFTransform_ProcessMessage), mft, 0x1000_0000, 0), "start the encoder")?
     ok(Call.i2(method(mft, IMFTransform_ProcessMessage), mft, 0x1000_0003, 0), "start the encoder's stream")?
 
-    let e = Encoder { gpu, mft, events, manager, scratch, base, width: w, height: h, hevc }
+    let e = Encoder { gpu, mft, events, manager, scratch, base, codec, width: w, height: h, hevc }
     for _ in 0..SURFACES { e.surfaces.push(gpu.texture(w, h, FORMAT_NV12, BIND_TARGET, false)?) }
     move e
 }
@@ -136,6 +138,11 @@ pub fn Encoder.ready(e: Encoder) -> bool { e.wants > 0 }
 
 /// Encodes the picture on surface `ix`, shown at time `at` for `duration`.
 pub fn Encoder.send(mut e: Encoder, ix: u64, at: i64, duration: i64) needs { Os, std.Unsafe } fails { Error } {
+    // The encoder counts frames, but a still desktop has few of them: ask by the clock as well.
+    if at - e.key_at >= 10_000_000 {
+        if e.codec != 0 { option(e.codec, e.scratch, CODECAPI_AVEncVideoForceKeyFrame, 1) }
+        e.key_at = at
+    }
     let buffer: u64 = 0
     ok(Api.mf_surface_buffer([IID_ID3D11Texture2D], e.surfaces[ix], 0, 0, mut buffer), "MFCreateDXGISurfaceBuffer")?
     let _ = Call.i1(method(buffer, IMFMediaBuffer_SetCurrentLength), buffer, e.width.to_u64() * e.height.to_u64() * 3 / 2)
@@ -218,6 +225,7 @@ pub fn Encoder.close(e: Encoder) needs { Os, std.Unsafe } {
     // An asynchronous encoder keeps its threads and sessions until it is told to stop.
     let shutdown = query(e.mft, IID_IMFShutdown)
     if shutdown != 0 { let _ = Call.i0(method(shutdown, 3), shutdown); release(shutdown) }
+    release(e.codec)
     release(e.events)
     release(e.mft)
     release(e.manager)

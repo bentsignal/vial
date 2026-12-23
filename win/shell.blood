@@ -1,0 +1,95 @@
+/// What Explorer offers: thumbnails, the recycle bin, the clipboard and the folder picker.
+namespace win
+
+pub struct Picture { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
+
+/// Windows' own thumbnail of a video or picture, about `w` by `h`. Windows keeps these, so the
+/// second time is instant.
+pub fn thumbnail(path: str, w: u32, h: u32) -> Picture needs { Os, std.Unsafe } fails { Error } {
+    let factory_: u64 = 0
+    ok(Api.item_from_path(wide(path).view_of(), 0, [IID_IShellItemImageFactory], mut factory_), "open ${path}")?
+    let bitmap: u64 = 0
+    // SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY
+    let hr = Call.out3(method(factory_, IShellItemImageFactory_GetImage), factory_, pair(h, w), 9, mut bitmap)
+    release(factory_)
+    ok(hr, "make a thumbnail")?
+    defer { let _ = Api.image_free(bitmap) }
+    // BITMAP: its width and height are the second and third 32-bit fields.
+    let shape = Vec.zeroed_u8(32)
+    let _ = Api.image_get(bitmap, 32, mut shape.view_of_mut())
+    let real_w = shape[4].to_u32() | shape[5].to_u32() << 8
+    let real_h = shape[8].to_u32() | shape[9].to_u32() << 8
+    if real_w == 0 || real_h == 0 { fail Error { what: "read a thumbnail", hr: 0x8000_4005u32 } }
+    let info = zalloc(64)
+    defer Api.mem_free(info)
+    wr32(info, 0, 40)
+    wr32(info, 4, real_w)
+    // Negative: the top row first.
+    wr32(info, 8, (0 - real_h.to_i32()).to_u32())
+    wr32(info, 12, 1 | 32 << 16)
+    let rgba = Vec.zeroed_u8(real_w.to_u64() * real_h.to_u64() * 4)
+    let dc = Api.screen_dc(0)
+    let rows = Api.image_bits(dc, bitmap, 0, real_h, mut rgba.view_of_mut(), info, 0)
+    let _ = Api.release_dc(0, dc)
+    if rows == 0 { fail Error { what: "read a thumbnail", hr: 0x8000_4005u32 } }
+    swap_red_blue(mut rgba)
+    Picture { w: real_w, h: real_h, rgba }
+}
+
+/// `path` with two NULs at its end, as the older shell functions want lists of paths.
+priv fn path_list(path: str) -> Vec<u16> { let v = wide(path); v.push(0); v }
+
+/// Moves a file to the recycle bin.
+pub fn recycle(path: str) -> bool needs { Os, std.Unsafe } {
+    let list = path_list(path)
+    let from = zalloc(list.len() * 2)
+    for i in 0..list.len() { wr16(from, i * 2, list[i]) }
+    let op = zalloc(64)
+    wr32(op, 8, 3)
+    wr64(op, 16, from)
+    // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+    wr32(op, 32, 0x454)
+    let done = Api.file_operation(op) == 0
+    Api.mem_free(op)
+    Api.mem_free(from)
+    done
+}
+
+/// Puts a file on the clipboard, to paste into a chat or a folder.
+pub fn copy_file(path: str) -> bool needs { Os, std.Unsafe } {
+    let list = path_list(path)
+    let memory = Api.global_alloc(2, 20 + list.len() * 2)
+    let p = Api.global_lock(memory)
+    if p == 0 { return false }
+    // DROPFILES: where the paths start, and that they are UTF-16.
+    for i in 0..5u64 { wr32(p, i * 4, if i == 0 { 20 } else if i == 4 { 1 } else { 0 }) }
+    for i in 0..list.len() { wr16(p, 20 + i * 2, list[i]) }
+    let _ = Api.global_unlock(memory)
+    if Api.clipboard_open(0) == 0 { return false }
+    let _ = Api.clipboard_empty()
+    let done = Api.clipboard_set(15, memory) != 0
+    let _ = Api.clipboard_close()
+    done
+}
+
+/// Shows a file in its folder.
+pub fn reveal(path: str) needs { Os } { open_path("explorer.exe", "/select,\"${path}\"") }
+
+/// Asks for a folder. Empty when the user changes their mind.
+pub fn pick_folder(owner: u64) -> str needs { Os, std.Unsafe } {
+    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the folder picker")? } catch { Error { .. } => return "" }
+    defer release(d)
+    // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, 0x60)
+    if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return "" }
+    let item: u64 = 0
+    if Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item) < 0 { return "" }
+    let name: u64 = 0
+    // SIGDN_FILESYSPATH
+    let hr = Call.out2(method(item, IShellItem_GetDisplayName), item, 0x8005_8000, mut name)
+    release(item)
+    if hr < 0 { return "" }
+    let path = narrow_at(name)
+    Api.co_free(name)
+    path
+}

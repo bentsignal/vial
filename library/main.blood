@@ -1,0 +1,66 @@
+/// `VialLibrary.exe`: the window with your clips and the settings.
+namespace library
+
+priv const TITLE: str = "Vial"
+priv const WINDOW: ui.app.WindowSpec = ui.app.WindowSpec {
+    kind: .Standard { initial_size: ui.app.Size { w: 1120.0, h: 760.0 }, min: .Some(ui.app.Size { w: 760.0, h: 540.0 }) }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.Notify, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        // One window. The mutex lasts until the process ends.
+        let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialLibrary").view_of())
+        if win.Api.last_error() == 183 {
+            let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
+            if win.Api.is_iconic(hwnd) != 0 { let _ = win.Api.show_window(hwnd, 9) }
+            let _ = win.Api.set_foreground(hwnd)
+            return 0
+        }
+        run()
+    } }
+}
+
+priv fn run() -> u8 needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+    let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0) }
+    let code: u8 = 0
+    scope(max_concurrency = 2) {
+        let worker = fork { work(d) }
+        code = window(d)
+        d.quit()
+        worker.join_ok()
+    }
+    let Desk { inbox, .. } = move d
+    let _ = inbox.into_inner()
+    code
+}
+
+/// Shows the window until it is closed.
+priv fn window(d: Desk) -> u8 needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    // The folder picker and the shell want a single-threaded apartment.
+    let _ = win.Api.co_initialize(0, 2)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let now = std.sys.Clock.wall()
+    let s = State {
+        host: 0, settings: load_settings(), version: installed(), today: now.ns
+        displays: win.Api.system_metric(80).to_u32()
+        zone: try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0 }
+    }
+    d.add(.Scan { folder: s.folder() })
+    s.waiting = 1
+    d.add(.Check { asked: false })
+    while !s.quitting {
+        r.set_idle_wait_ms(s.patience())
+        let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => draw(s, mut v) }, { mut s, move msg, mut _cmds => s.messages.push(msg) })
+        if !on { break }
+        if s.host == 0 {
+            s.host = r.window_handle(ui.app.MAIN)
+            win.set_window_icon(win.window_titled("BloodUiWindowClass", TITLE))
+        }
+        for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }
+        s.tick(d)
+        if s.dirty { r.invalidate(ui.app.MAIN); s.dirty = false }
+    }
+    s.close_clip()
+    0
+}

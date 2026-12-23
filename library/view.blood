@@ -1,0 +1,340 @@
+/// How the window looks.
+namespace library
+
+priv const EDGE: f32 = 24.0
+priv const GAP: f32 = 16.0
+
+priv fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        header(s, mut v)
+        match s.page {
+            .Clips => clips(s, mut v)
+            .Clip => if s.open is .Some(o) { opened(s, o, mut v) }
+            .Settings => settings(s, mut v)
+        }
+    }
+    if s.notice.len() > 0 { notice(s.notice, mut v) }
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, msg: Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind }, .Dark, msg)
+}
+
+priv fn notice(text: str, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(20.0) })
+    let pill = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 10.0), corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), border_w: 1.0, border: .Some(t.border), fade_enter: true
+    })
+    v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, style: area }) { mut v =>
+        v.row("pill", ui.Box { w: .Hug, style: pill }) { mut v => v.text("text", text, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) }
+    }
+}
+
+priv fn header(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 12.0) })
+    v.row("header", ui.Box { h: .Fixed(60.0), align: .Center, gap: 10.0, style: bar }) { mut v =>
+        let r = s.recorder
+        let good = r.running && !r.failed
+        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if good { t.accent } else { t.subtle }) })
+        v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot })
+        let says = if !r.running { "Not recording" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else { "Recording ${r.text}" }
+        v.text("status", says, v.style(text_style(14.0, ui.FACE_MEDIUM, t.text)))
+        if !r.running { button(mut v, "start", "Start recording", .Primary, .Start) }
+        v.space()
+        if s.release is .Some(new) {
+            let label = if s.updating { "Updating, ${s.fetched * 100 / std.num.max(new.bytes, 1)}%" } else { "Update to ${new.version}" }
+            button(mut v, "update", label, .Primary, .Update)
+        }
+        if s.page == .Clips { button(mut v, "settings", "Settings", .Ghost, .Go(.Settings)) } else { button(mut v, "clips", "All clips", .Ghost, .Go(.Clips)) }
+    }
+}
+
+// ---- All clips --------------------------------------------------------------------------------
+
+priv fn clips(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    if s.scanned && s.items.len() == 0 {
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            v.text("title", "No clips yet", v.style(text_style(18.0, ui.FACE_SEMIBOLD, t.text)))
+            v.text("how", "Press a Vial button on your Stream Deck, or right-click Vial by the clock.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        }
+        return
+    }
+    let room = v.width() - EDGE * 2.0 - 10.0
+    let across = std.num.max(((room + GAP) / (250.0 + GAP)).to_u64(), 1)
+    let w = (room - GAP * (across - 1).to_f32()) / across.to_f32()
+    let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 4.0, right: EDGE, bottom: EDGE } })
+    v.scroll("clips", ui.Box { h: .Fill, gap: GAP, style: pad }) { mut v =>
+        let count = std.num.min(s.shown, s.items.len())
+        let i: u64 = 0
+        let line: u64 = 0
+        let today = day_of(s.today, s.zone)
+        while i < count {
+            // One row, which ends early where the day changes.
+            let day = day_of(s.items[i].saved, s.zone)
+            if i == 0 || day_of(s.items[i - 1].saved, s.zone) != day {
+                v.row_at("day", line, ui.Box { pad: ui.Insets { left: 0.0, top: if i == 0 { 0.0 } else { 10.0 }, right: 0.0, bottom: 0.0 } }) { mut v => v.text("name", day_name(day, today), v.style(text_style(13.0, ui.FACE_SEMIBOLD, t.muted))) }
+            }
+            let end = i
+            while end < count && end < i + across && day_of(s.items[end].saved, s.zone) == day { end += 1 }
+            v.row_at("line", line, ui.Box { gap: GAP }) { mut v => for k in i..end { card(s, k, w, mut v) } }
+            i = end
+            line += 1
+        }
+        if s.items.len() > s.shown && s.shown < MOST_SHOWN { v.row("more", ui.Box { justify: .Center }) { mut v => button(mut v, "older", "Show older clips", .Secondary, .More) } }
+        if s.items.len() > MOST_SHOWN && s.shown >= MOST_SHOWN { v.row("rest", ui.Box { justify: .Center }) { mut v => button(mut v, "folder", "Older clips are in the folder", .Ghost, .OpenFolder) } }
+    }
+}
+
+priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let item = s.items[k]
+    let h = w * 9.0 / 16.0
+    let frame = v.style(ui.Style { radius: 10.0, bg: .Some(t.surface), clip_children: true, border_w: 1.0, border: .Some(t.border), hover_border: .Some(t.subtle) })
+    v.col_ix(k, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
+        v.on_click(.Open(k))
+        v.stack("picture", ui.Box { h: .Fixed(h), style: frame }) { mut v =>
+            for th in s.thumbs {
+                if th.path != item.path || th.image.is_none() { continue }
+                let (iw, ih) = contain(th.w, th.h, w, h)
+                v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("image", ui.Size { w: iw, h: ih }, th.image) }
+            }
+            if item.video {
+                let corner = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+                let tag = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), radius: 5.0, bg: .Some(ui.Color.from_rgb(0x000000, 0.72)) })
+                v.col("corner", ui.Box { h: .Fill, align: .End, justify: .End, style: corner }) { mut v =>
+                    v.row("tag", ui.Box { w: .Hug, style: tag }) { mut v => v.text("length", clock(item.seconds), v.style(text_style(11.5, ui.FACE_SEMIBOLD, t.text))) }
+                }
+            }
+        }
+        v.row("words", ui.Box { gap: 8.0 }) { mut v =>
+            v.text("source", item.source, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.space()
+            v.text("when", "${time_name(item.saved, s.zone)}, ${size_name(item.bytes)}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+}
+
+/// `w` by `h` scaled to fit inside `room_w` by `room_h`.
+priv fn contain(w: u32, h: u32, room_w: f32, room_h: f32) -> (f32, f32) {
+    let k = std.num.min(room_w / std.num.max(w, 1).to_f32(), room_h / std.num.max(h, 1).to_f32())
+    (w.to_f32() * k, h.to_f32() * k)
+}
+
+// ---- One clip ---------------------------------------------------------------------------------
+
+priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let room_w = v.width() - EDGE * 2.0
+    let room_h = std.num.max(v.height() - 60.0 - if o.item.video { 132.0 } else { 78.0 }, 120.0)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
+    let stage = v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), clip_children: true })
+    v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
+        v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
+            if o.item.video && !o.broken { v.on_click(.Play) }
+            if o.broken {
+                v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+            } else if !o.image.is_none() {
+                let (w, h) = contain(o.w, o.h, room_w, room_h)
+                v.image("picture", ui.Size { w, h }, o.image)
+            }
+        }
+        if o.item.video { timeline(o, room_w, mut v) }
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if o.item.video {
+                button(mut v, "play", if o.playing { "Pause" } else { "Play" }, .Secondary, .Play)
+                v.text("time", "${clock(o.at)} of ${clock(o.item.seconds)}", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+            } else { v.text("name", "${o.item.source}, ${size_name(o.item.bytes)}", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
+            v.space()
+            if o.from > 0.0 || o.to < o.item.seconds {
+                button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${tenths(o.to - o.from)} s as a new clip" }, .Primary, .Trim)
+            }
+            button(mut v, "copy", "Copy", .Secondary, .Copy)
+            button(mut v, "show", "Show in folder", .Secondary, .Reveal)
+            button(mut v, "delete", "Delete", .Danger, .Delete)
+        }
+    }
+    let none = ui.Mods {}
+    v.key(.Escape, none, .Go(.Clips))
+    v.key(.Delete, none, .Delete)
+    v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
+    if o.item.video {
+        v.key(.Space, none, .Play)
+        v.key(.Left, none, .Nudge(-1.0))
+        v.key(.Right, none, .Nudge(1.0))
+        v.key(ui.KeyIn.Char { ch: 'i' }, none, .MarkFrom)
+        v.key(ui.KeyIn.Char { ch: 'o' }, none, .MarkTo)
+    }
+}
+
+/// The bar under a clip: press anywhere to go there, and drag either end to trim.
+priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let length = std.num.max(o.item.seconds, 0.001)
+    let from = (o.from / length).to_f32() * w
+    let to = (o.to / length).to_f32() * w
+    let at = std.num.clamp((o.at / length).to_f32() * w, 0.0, w)
+    let track = v.style(ui.Style { radius: 6.0, bg: .Some(t.border) })
+    let kept = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x45454c, 1.0)) })
+    let grip = v.style(ui.Style { radius: 4.0, bg: .Some(t.accent), hover_bg: .Some(ui.Color.from_rgb(0xf05252, 1.0)) })
+    let head = v.style(ui.Style { corners: .Capsule, bg: .Some(t.text) })
+    v.stack("timeline", ui.Box { h: .Fixed(40.0) }) { mut v =>
+        v.rect("track", ui.Box { h: .Fill, style: track })
+        v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01((e.x - EDGE) / w))) } })
+        v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: kept }) }
+        v.row("head", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(std.num.max(at - 1.5, 0.0)), .Fill); v.rect("line", ui.Box { w: .Fixed(3.0), h: .Fill, style: head }) }
+        v.row("left", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("before", .Fixed(from), .Fill)
+            v.rect("grip", ui.Box { w: .Fixed(12.0), h: .Fill, style: grip })
+            v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.From(ui.clamp01((e.x - EDGE) / w))) } })
+        }
+        v.row("right", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("before", .Fixed(std.num.max(to - 12.0, 0.0)), .Fill)
+            v.rect("grip", ui.Box { w: .Fixed(12.0), h: .Fill, style: grip })
+            v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.To(ui.clamp01((e.x - EDGE) / w))) } })
+        }
+    }
+}
+
+// ---- Settings ---------------------------------------------------------------------------------
+
+/// A labelled row of choices. `values` are what each label stands for.
+priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) {
+    let t = ui.Theme.dark()
+    let pick: u64 = 99
+    for i in 0..values.len() { if values[i] == now { pick = i } }
+    v.row(key, ui.Box { align: .Center, h: .Fixed(44.0) }) { mut v =>
+        v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        for i in 0..labels.len() {
+            let on = i == pick
+            let chip = v.style(ui.Style {
+                pad: ui.Insets.xy(12.0, 6.0), radius: 7.0, font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                color: .Some(if on { ui.Color.from_rgb(0xffffff, 1.0) } else { t.muted }), hover_color: .Some(t.text)
+                bg: .Some(if on { t.accent } else { ui.Color.clear() }), hover_bg: .Some(if on { t.accent } else { t.border })
+            })
+            v.button_styled(labels[i], labels[i], chip, .Set(change(values[i])))
+        }
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
+    let t = ui.Theme.dark()
+    let box_ = v.style(ui.Style { radius: 12.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.xy(18.0, 8.0) })
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", title, v.style(text_style(14.0, ui.FACE_SEMIBOLD, t.text)))
+        v.col("box", ui.Box { style: box_ }) { mut v => body(mut v) }
+        if note.len() > 0 { v.text("note", note, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
+    }
+}
+
+priv fn deck_row(mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0) }) { mut v =>
+        v.text("title", "Vial buttons", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "install", "Add to Stream Deck", .Secondary, .StreamDeck)
+    }
+}
+
+priv fn files_row(c: clip.Settings, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0 }) { mut v =>
+        v.text("title", if c.folder.len() > 0 { c.folder.clone() } else { "Videos\\Vial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "open", "Open", .Ghost, .OpenFolder)
+        button(mut v, "change", "Change", .Secondary, .PickFolder)
+    }
+}
+
+priv fn about_row(about: str, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0 }) { mut v =>
+        v.text("title", about, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "check", "Check for updates", .Secondary, .Check)
+    }
+}
+
+priv fn settings(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let c = s.settings
+    let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
+    v.scroll("settings", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
+        let minute = c.megabytes(60)
+        let most = c.megabytes(c.seconds)
+        let about = if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
+        section(mut v, "recording", "Recording", "A minute is at most about ${minute} MB. Vial holds the whole length in memory: up to ${most} MB in a busy game, far less on the desktop. Changing these starts the recording over.") { mut v =>
+            choices(mut v, "seconds", "Longest clip", ["30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [30, 60, 120, 180, 300, 600], c.seconds, { n => .Seconds(n) })
+            choices(mut v, "height", "Resolution", ["720p", "1080p", "1440p", "4K", "Same as display"], [720, 1080, 1440, 2160, 0], c.height, { n => .Height(n) })
+            choices(mut v, "fps", "Frames per second", ["30", "60", "120"], [30, 60, 120], c.fps, { n => .Fps(n) })
+            choices(mut v, "mbps", "Quality (Mbps)", ["8", "15", "20", "30", "50", "80"], [8, 15, 20, 30, 50, 80], c.mbps, { n => .Mbps(n) })
+            choices(mut v, "codec", "Format", ["H.264, plays anywhere", "HEVC, sharper for its size"], [0, 1], if c.hevc { 1 } else { 0 }, { n => .Hevc(n == 1) })
+            if s.displays > 1 {
+                choices(mut v, "display", "Desktop to record", ["The one in use", "1", "2", "3", "4"][0..std.num.min(s.displays, 4).to_u64() + 1], [0u32, 1, 2, 3, 4][0..std.num.min(s.displays, 4).to_u64() + 1], c.display, { n => .Display(n) })
+            }
+        }
+        section(mut v, "sound", "Sound", "") { mut v =>
+            ui.kit.switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound), .Dark)
+            ui.kit.switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone), .Dark)
+            ui.kit.switch(mut v, "chime", "Play a sound when a clip is saved", c.chime, .Set(.Chime), .Dark)
+        }
+        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, and for a screenshot. They work whatever window is in front.") { mut v =>
+            deck_row(mut v)
+        }
+        section(mut v, "files", "Files", "") { mut v =>
+            files_row(c, mut v)
+            ui.kit.switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart), .Dark)
+        }
+        section(mut v, "about", "About", "") { mut v =>
+            about_row(about, mut v)
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Clips))
+}
+
+// ---- Words ------------------------------------------------------------------------------------
+
+/// `83.4` to `1:23`.
+pub fn clock(seconds: f64) -> str {
+    let n = std.num.max(seconds + 0.05, 0.0).to_u64()
+    "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}"
+}
+
+priv fn tenths(seconds: f64) -> str { std.text.fmt_f64_fixed(seconds, 1) }
+
+pub fn size_name(bytes: u64) -> str {
+    if bytes < 1_000_000 { "${std.num.max(bytes / 1000, 1)} KB" } else if bytes < 10_000_000 { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000.0, 1)} MB" } else { "${bytes / 1_000_000} MB" }
+}
+
+/// Days since 1970, local time.
+priv fn day_of(ns: i64, zone: i64) -> i64 { (ns / 1_000_000_000 + zone) / 86_400 }
+
+priv fn day_name(day: i64, today: i64) -> str {
+    if day == today { return "Today" }
+    if day == today - 1 { return "Yesterday" }
+    let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
+    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    "${months[d.month.to_u64() - 1]} ${d.day.to_u64()}"
+}
+
+priv fn time_name(ns: i64, zone: i64) -> str {
+    let s = (ns / 1_000_000_000 + zone) % 86_400
+    let h = s / 3600
+    let m = s % 3600 / 60
+    "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+test "times and sizes read naturally" {
+    assert clock(83.4) == "1:23" && clock(9.98) == "0:10"
+    assert size_name(34_200_000) == "34 MB" && size_name(1_260_000) == "1.3 MB" && size_name(900) == "1 KB"
+    assert time_name(0, 0) == "12:00 AM" && time_name(13 * 3600 * 1_000_000_000, 60) == "1:01 PM"
+    assert day_name(19_999, 20_000) == "Yesterday"
+}

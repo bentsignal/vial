@@ -21,6 +21,7 @@ pub shareable extern service Api {
     fn create_file_mapping(file: u64, sec: u64, protect: u32, hi: u32, lo: u32, @ptr name: [u16]) -> u64 = "CreateFileMappingW";
     fn open_file_mapping(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenFileMappingW";
     fn map_view(mapping: u64, access: u32, hi: u32, lo: u32, bytes: u64) -> u64 = "MapViewOfFile";
+    fn unmap_view(at: u64) -> i32 = "UnmapViewOfFile";
     fn qpc(mut out: i64) -> i32 = "QueryPerformanceCounter";
     fn qpf(mut out: i64) -> i32 = "QueryPerformanceFrequency";
     fn sleep(ms: u32) = "Sleep";
@@ -37,6 +38,7 @@ pub shareable extern service Api {
     fn exit_process(code: u32) = "ExitProcess";
     fn trim_working_set(process: u64, min: u64, max: u64) -> i32 = "SetProcessWorkingSetSize";
     fn current_process() -> u64 = "GetCurrentProcess";
+    fn process_id() -> u32 = "GetCurrentProcessId";
 
     // windows and messages
     fn register_class(class: u64) -> u32 = "RegisterClassExW";
@@ -83,6 +85,33 @@ pub shareable extern service Api {
     fn play_sound(data: u64, module: u64, flags: u32) -> i32 = "PlaySoundW";
     fn known_folder(@ptr id: [Guid], flags: u32, token: u64, mut out: u64) -> i32 = "SHGetKnownFolderPath";
     fn file_operation(op: u64) -> i32 = "SHFileOperationW";
+
+    fn item_from_path(@ptr path: [u16], ctx: u64, @ptr iid: [Guid], mut out: u64) -> i32 = "SHCreateItemFromParsingName";
+    fn image_get(object: u64, size: i32, @ptr mut out: [u8]) -> i32 = "GetObjectW";
+    fn image_bits(dc: u64, bitmap: u64, first: u32, rows: u32, @ptr mut out: [u8], info: u64, usage: u32) -> i32 = "GetDIBits";
+    fn image_free(object: u64) -> i32 = "DeleteObject";
+    fn screen_dc(hwnd: u64) -> u64 = "GetDC";
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC";
+    fn load_icon(module: u64, name: u64) -> u64 = "LoadIconW";
+    fn clipboard_open(hwnd: u64) -> i32 = "OpenClipboard";
+    fn clipboard_empty() -> i32 = "EmptyClipboard";
+    fn clipboard_set(format: u32, memory: u64) -> u64 = "SetClipboardData";
+    fn clipboard_close() -> i32 = "CloseClipboard";
+    fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc";
+    fn global_lock(memory: u64) -> u64 = "GlobalLock";
+    fn global_unlock(memory: u64) -> i32 = "GlobalUnlock";
+    fn text_new(@ptr text: [u16]) -> u64 = "SysAllocString";
+    fn text_free(text: u64) = "SysFreeString";
+
+    // the network, and checking what came from it
+    fn http_open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn http_connect(session: u64, @ptr host: [u16], port: u32, reserved: u32) -> u64 = "WinHttpConnect";
+    fn http_request(connect: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn http_send(request: u64, headers: u64, headers_len: u32, body: u64, body_len: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest";
+    fn http_receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
+    fn http_header(request: u64, info: u32, name: u64, mut out: u32, mut bytes: u32, index: u64) -> i32 = "WinHttpQueryHeaders";
+    fn http_read(request: u64, @ptr mut out: [u8], n: u32, mut got: u32) -> i32 = "WinHttpReadData";
+    fn http_close(handle: u64) -> i32 = "WinHttpCloseHandle";
 
     // COM and WinRT
     fn co_initialize(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";

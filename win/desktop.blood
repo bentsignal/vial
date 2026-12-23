@@ -143,3 +143,19 @@ priv fn two(n: u16) -> str { if n < 10 { "0${n}" } else { "${n}" } }
 pub fn open_path(path: str, args: str) needs { Os } {
     let _ = Api.shell_execute(0, wide("open").view_of(), wide(path).view_of(), wide(args).view_of(), 0, 5)
 }
+
+/// The window of a class with this exact title, or 0.
+pub fn window_titled(class: str, title: str) -> u64 needs { Os } {
+    let hwnd: u64 = 0
+    loop {
+        hwnd = Api.find_window(0, hwnd, wide(class).view_of(), 0)
+        if hwnd == 0 || window_title(hwnd) == title { return hwnd }
+    }
+}
+
+/// Gives a window the program's own icon, for its title bar and the taskbar.
+pub fn set_window_icon(hwnd: u64) needs { Os } {
+    let icon = Api.load_icon(Api.module_handle(0), 1)
+    if icon == 0 { return }
+    for size in 0..2u64 { let _ = Api.send_message(hwnd, 0x80, size, icon) }
+}

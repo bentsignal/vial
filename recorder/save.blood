@@ -57,7 +57,7 @@ priv fn new_path(s: Shared, ending: str) -> str needs { win.Os, std.Unsafe, std.
 priv fn chunks(t: clip.Track, first: u64) -> Vec<clip.Chunk> {
     let out: Vec<clip.Chunk> = []
     for i in first - t.first..t.blocks.len() {
-        if t.blocks.get(i) is .Some(b) { out.push(clip.Chunk { start: b.start, samples: b.samples.clone(), bytes: b.data.len() }) }
+        if t.blocks.get(i) is .Some(b) { out.push(clip.Chunk { start: b.start, samples: b.samples.clone(), bytes: b.data.len(), block: t.first + i }) }
     }
     out
 }
@@ -70,7 +70,7 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
     while tries < 30 && s.ring.with({ mut r => r.newest() }) < at { win.Api.sleep(20); tries += 1 }
     win.Api.sleep(120)
 
-    let (movie, video, audio) = s.ring.with { mut r =>
+    let movie = s.ring.with { mut r =>
         let from = at - seconds.to_i64() * clip.SECOND
         let (video, _) = r.video.covering(from)
         let (audio, _) = r.audio.covering(from)
@@ -81,10 +81,10 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
         let config = if r.format.hevc { clip.hevc_config(r.format.params) } else { clip.avc_config(r.format.params) }
         m.streams.push(clip.Stream { media: .Video, width: r.format.width, height: r.format.height, hevc: r.format.hevc, config, chunks: chunks(r.video, video) })
         if !r.audio.blocks.is_empty() { m.streams.push(clip.Stream { media: .Audio, config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) }) }
-        (move m, video, audio)
+        move m
     }
     let from = movie.from
-    let done = try { Result<str, str>.Ok(write_clip(s, (move movie).cut(from, at), video, audio)?) } catch {
+    let done = try { Result<str, str>.Ok(write_clip(s, (move movie).cut(from, at))?) } catch {
         SaveError { why } => .Err(why)
         std.sys.IoError { .. } => .Err("Could not write to ${folder(s)}. Is the disk full?")
     }
@@ -92,7 +92,7 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
     match move done { .Ok(path) => path, .Err(why) => fail SaveError { why } }
 }
 
-priv fn write_clip(s: Shared, movie: clip.Movie, video: u64, audio: u64) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     if movie.to <= movie.from || movie.streams[0].chunks.len() == 0 || movie.streams[0].config.len() == 0 { fail SaveError { why: "Nothing has been recorded yet" } }
     // A stream with nothing in this clip's time would be an empty track.
     let m = movie.clone()
@@ -101,7 +101,7 @@ priv fn write_clip(s: Shared, movie: clip.Movie, video: u64, audio: u64) -> str 
     let path = new_path(s, ".mp4")?
     // Under another name until it is whole, so the library never shows half a clip.
     let part = "${path}.part"
-    let failed = try { write_file(s, m, order, part, video, audio)?; Option<SaveError>.None } catch {
+    let failed = try { write_file(s, m, order, part)?; Option<SaveError>.None } catch {
         SaveError { why } => .Some(SaveError { why })
         std.sys.IoError { .. } => .Some(SaveError { why: "Could not write to ${folder(s)}. Is the disk full?" })
     }
@@ -113,26 +113,26 @@ priv fn write_clip(s: Shared, movie: clip.Movie, video: u64, audio: u64) -> str 
     path
 }
 
-priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str, video: u64, audio: u64) needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str) needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     let file = std.sys.Fs.open(part, .Truncate)?
     defer std.sys.Fs.close_quiet(move file)
     std.sys.Fs.write_all(file, m.header(order))?
     let bytes: Vec<u8> = []
     for p in order {
-        let want = m.streams[p.stream].chunks[p.chunk].bytes
-        let number = p.chunk + if p.stream == 0 { video } else { audio }
+        let c = m.streams[p.stream].chunks[p.chunk]
         bytes.clear()
-        let there = s.ring.with { mut r => copy_block(if p.stream == 0 { r.video } else { r.audio }, number, want, mut bytes) }
+        let there = s.ring.with { mut r => copy_block(if p.stream == 0 { r.video } else { r.audio }, c, mut bytes) }
         if !there { fail SaveError { why: "The recording restarted while the clip was being saved" } }
         std.sys.Fs.write_all(file, bytes)?
     }
 }
 
-priv fn copy_block(t: clip.Track, number: u64, bytes: u64, mut out: Vec<u8>) -> bool {
-    if number < t.first { return false }
-    if t.blocks.get(number - t.first) is .Some(b) {
-        if b.data.len() < bytes { return false }
-        out.push_bytes(b.data[0..bytes])
+/// Copies a chunk's bytes out of the block it came from.
+priv fn copy_block(t: clip.Track, c: clip.Chunk, mut out: Vec<u8>) -> bool {
+    if c.block < t.first { return false }
+    if t.blocks.get(c.block - t.first) is .Some(b) {
+        if b.data.len() < c.offset + c.bytes { return false }
+        out.push_bytes(b.data[c.offset..c.offset + c.bytes])
         return true
     }
     false

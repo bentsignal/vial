@@ -1,0 +1,135 @@
+/// Updates. Releases are on GitHub, packed by Velopack: a feed lists the packages, and Velopack's
+/// `Update.exe`, which the installer put next to Vial's folder, swaps one in. There is one track.
+namespace library
+
+priv const HOST: str = "github.com"
+priv const RELEASES: str = "/bentsignal/vial/releases"
+
+pub struct Release { pub version: str, pub file: str, pub sha256: str, pub bytes: u64 }
+
+/// The newest full package in a feed that is newer than `current`.
+pub fn newest(feed: str, current: str) -> Option<Release> fails { std.json.Bad } {
+    let best: Option<Release> = .None
+    let have = current.clone()
+    for a in std.json.decode<Feed>(feed)?.Assets {
+        if a.Type != "Full" || !newer(a.Version, have) || !safe_name(a.FileName) || a.SHA256.len() != 64 { continue }
+        have = a.Version.clone()
+        best = .Some(Release { version: a.Version.clone(), file: a.FileName.clone(), sha256: std.text.ascii_lower_str(a.SHA256), bytes: a.Size })
+    }
+    best
+}
+
+@derive(std.Json) struct Feed { Assets: Vec<Asset> = [] }
+@derive(std.Json) struct Asset { Version: str = "", Type: str = "", FileName: str = "", SHA256: str = "", Size: u64 = 0 }
+
+/// The name becomes part of a path, so it must be nothing but a name.
+priv fn safe_name(s: str) -> bool {
+    for c in s.chars() { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') { return false } }
+    s.ends_with(".nupkg")
+}
+
+/// Whether version `a` comes after `b`. Versions are three numbers.
+pub fn newer(a: str, b: str) -> bool {
+    let x = parts(a)
+    let y = parts(b)
+    for i in 0..3u64 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+priv fn parts(v: str) -> [u64; 3] {
+    let out: [u64; 3] = [0, 0, 0]
+    let i: u64 = 0
+    for c in v.chars() {
+        if c == '.' { i += 1; if i > 2 { break } } else if c >= '0' && c <= '9' { out[i] = out[i] * 10 + (c - '0').to_u64() } else { break }
+    }
+    out
+}
+
+/// The folder Velopack keeps this installation in, or empty when Vial was not installed by it.
+pub fn root() -> str needs { win.Os, std.sys.Fs } {
+    let here = folder_of(win.program_path())
+    let there = try { std.sys.Fs.exists("${here}\\sq.version")? && std.sys.Fs.exists("${folder_of(here)}\\Update.exe")? } catch { std.sys.IoError { .. } => false }
+    if there { folder_of(here) } else { "" }
+}
+
+/// `C:\a\b.exe` to `C:\a`.
+pub fn folder_of(path: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' { end = i } }
+    path[0..end].clone()
+}
+
+/// The installed version, from the manifest Velopack puts beside the program.
+pub fn installed() -> str needs { win.Os, std.sys.Fs } {
+    if root().len() == 0 { return "" }
+    let text = try { std.sys.Fs.read_text("${folder_of(win.program_path())}\\sq.version")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
+    let from = try { text.find("<version>")? } catch { std.NotFound {} => return "" }
+    let to = try { text.find("</version>")? } catch { std.NotFound {} => return "" }
+    if to <= from + 9 { "" } else { text[from + 9..to].clone() }
+}
+
+/// Looks for a release newer than this one.
+pub fn check() -> Option<Release> needs { win.Os, std.Unsafe, std.sys.Fs } fails { win.Error } {
+    let current = installed()
+    if current.len() == 0 { return .None }
+    let d = win.Download.open(HOST, "${RELEASES}/latest/download/releases.win.json")?
+    defer d.close()
+    let feed: Vec<u8> = []
+    let part = Vec.zeroed_u8(65_536)
+    loop {
+        let n = d.read(mut part)?
+        if n == 0 { break }
+        feed.push_bytes(part[0..n])
+        if feed.len() > 4_000_000 { fail win.Error { what: "read the list of releases", hr: 0 } }
+    }
+    try { newest(std.text.from_utf8_lossy(feed.view_of()), current)? } catch { std.json.Bad { .. } => fail win.Error { what: "read the list of releases", hr: 0 } }
+}
+
+/// Downloads a release and checks it. `progress` gets the bytes so far, and stops it with false.
+pub fn fetch(r: Release, progress: |u64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { win.Error, std.sys.IoError } {
+    let dir = "${root()}\\packages"
+    std.sys.Fs.make_dir_all(dir)?
+    let path = "${dir}\\${r.file}"
+    let d = win.Download.open(HOST, "${RELEASES}/download/v${r.version}/${r.file}")?
+    defer d.close()
+    let all: Vec<u8> = Vec.with_capacity(r.bytes)
+    let part = Vec.zeroed_u8(262_144)
+    loop {
+        let n = d.read(mut part)?
+        if n == 0 { break }
+        all.push_bytes(part[0..n])
+        if all.len() > r.bytes || !progress(all.len()) { break }
+    }
+    if all.len() != r.bytes || hex(std.crypto.sha256(all.view_of())) != r.sha256 { fail win.Error { what: "download the update whole", hr: 0 } }
+    std.sys.Fs.write(path, all)?
+    path
+}
+
+priv fn hex(bytes: [u8]) -> str {
+    let s = ""
+    for b in bytes { s.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    s
+}
+
+/// Hands over to `Update.exe`, which waits for this program to end, installs, and starts Vial.
+pub fn install(package: str) needs { win.Os, std.Unsafe } {
+    let _ = win.ask(win.ASK_QUIT, 0, 0)
+    win.open_path("${folder_of(folder_of(win.program_path()))}\\Update.exe", "--silent apply --waitPid ${win.Api.process_id()} --package \"${package}\"")
+}
+
+fn asset(v: str, kind: str) -> str {
+    "{\"PackageId\":\"Vial\",\"Version\":\"${v}\",\"Type\":\"${kind}\",\"FileName\":\"Vial-${v}-full.nupkg\",\"SHA1\":\"\",\"SHA256\":\"0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef\",\"Size\":7}"
+}
+
+test "the newest full package wins, by number and not by text" {
+    let feed = "{\"Assets\":[${asset("0.1.9", "Full")},${asset("0.1.10", "Full")},${asset("0.1.11", "Delta")}]}"
+    let .Some(r) = newest(feed, "0.1.8")? else { assert false; return }
+    assert r.version == "0.1.10" && r.bytes == 7 && r.sha256.ends_with("cdef")
+    assert newest(feed, "0.1.10")?.is_none()
+    assert newest(feed, "0.2.0")?.is_none()
+}
+
+test "a package name cannot leave the packages folder" {
+    assert safe_name("Vial-0.1.2-full.nupkg")
+    assert !safe_name("..\\..\\evil.nupkg") && !safe_name("a/b.nupkg") && !safe_name("evil.exe")
+}

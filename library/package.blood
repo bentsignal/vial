@@ -1,0 +1,14 @@
+/// `library`: the window. It lists, plays and trims clips and changes the settings. It is its own
+/// program, so nothing of it is in memory while it is closed.
+Package {
+    name: "library"
+    entry: "library.main"
+    deps: [
+        Dep { name: "clip" }
+        Dep { name: "win", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["*", "@indirect"] }
+}

@@ -26,6 +26,9 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <wmcodecdsp.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <winhttp.h>
 #define CAP(n) __x_ABI_CWindows_CGraphics_CCapture_C##n
 #define SLOT(I,M) printf("pub const %s_%s: u64 = %zu\n", #I, #M, offsetof(I##Vtbl, M)/8)
 #define CAT(a,b) a##b
@@ -60,6 +63,7 @@ int main(void){
   SLOT(IMFDXGIDeviceManager,ResetDevice);SLOT(IMFDXGIBuffer,GetResource);SLOT(IMFDXGIBuffer,GetSubresourceIndex);
   SLOT(ICodecAPI,SetValue);SLOT(ICodecAPI,IsSupported);
   SLOT(IMFSourceReader,SetStreamSelection);SLOT(IMFSourceReader,GetNativeMediaType);SLOT(IMFSourceReader,GetCurrentMediaType);SLOT(IMFSourceReader,SetCurrentMediaType);SLOT(IMFSourceReader,SetCurrentPosition);SLOT(IMFSourceReader,ReadSample);SLOT(IMFSourceReader,GetPresentationAttribute);
+  SLOT(IShellItemImageFactory,GetImage);SLOT(IFileOpenDialog,Show);SLOT(IFileOpenDialog,SetOptions);SLOT(IFileOpenDialog,GetResult);SLOT(IShellItem,GetDisplayName);
   SLOT(IMFMediaEngineClassFactory,CreateInstance);
   SLOT(IMFMediaEngine,SetSource);SLOT(IMFMediaEngine,Load);SLOT(IMFMediaEngine,Play);SLOT(IMFMediaEngine,Pause);SLOT(IMFMediaEngine,IsPaused);SLOT(IMFMediaEngine,IsEnded);SLOT(IMFMediaEngine,GetCurrentTime);SLOT(IMFMediaEngine,SetCurrentTime);SLOT(IMFMediaEngine,GetDuration);SLOT(IMFMediaEngine,GetReadyState);SLOT(IMFMediaEngine,GetError);SLOT(IMFMediaEngine,GetNativeVideoSize);SLOT(IMFMediaEngine,SetVolume);SLOT(IMFMediaEngine,Shutdown);SLOT(IMFMediaEngine,TransferVideoFrame);SLOT(IMFMediaEngine,OnVideoStreamTick);SLOT(IMFMediaEngine,SetAutoPlay);SLOT(IMFMediaEngine,SetLoop);SLOT(IMFMediaEngineEx,SetCurrentTimeEx);
   SLOT(IMMDeviceEnumerator,GetDefaultAudioEndpoint);SLOT(IMMDevice,Activate);SLOT(IMMDevice,GetId);
@@ -75,6 +79,7 @@ int main(void){
   {GUID a={0xa9b3d012,0x3df2,0x4ee3,{0xb8,0xd1,0x86,0x95,0xf4,0x57,0xd3,0xc1}};GUIDC("IID_IDxgiInterfaceAccess",a);}
   GUIDC("IID_IMFTransform",IID_IMFTransform);GS("IID_IMFShutdown","{97ec2ea4-0e42-4937-97ac-9d6d328824e1}");GUIDC("IID_IMFMediaEventGenerator",IID_IMFMediaEventGenerator);GUIDC("IID_ICodecAPI",IID_ICodecAPI);GUIDC("IID_IMFMediaEngineClassFactory",IID_IMFMediaEngineClassFactory);GUIDC("IID_IMFMediaEngineNotify",IID_IMFMediaEngineNotify);GUIDC("IID_IMFMediaEngineEx",IID_IMFMediaEngineEx);GUIDC("IID_IMFDXGIBuffer",IID_IMFDXGIBuffer);
   GS("IID_IMMDeviceEnumerator","{A95664D2-9614-4F35-A746-DE8DB63617E6}");GS("CLSID_MMDeviceEnumerator","{BCDE0395-E52F-467C-8E3D-C4579291692E}");GS("IID_IAudioClient","{1CB9AD4C-DBFA-4c32-B178-C2F568A703B2}");GS("IID_IAudioCaptureClient","{C8ADBD64-E71E-48a0-A4DE-185C395CD317}");
+  GS("IID_IShellItemImageFactory","{bcc18b79-ba16-442f-80c4-8a59c30c463b}");GS("CLSID_FileOpenDialog","{dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7}");GS("IID_IFileOpenDialog","{d57c7288-d4ad-4768-be02-9d969532d960}");
   GUIDC("CLSID_MediaEngineClassFactory",CLSID_MFMediaEngineClassFactory);GUIDC("CLSID_AACMFTEncoder",CLSID_AACMFTEncoder);
   GUIDC("MFT_CATEGORY_VIDEO_ENCODER",MFT_CATEGORY_VIDEO_ENCODER);
 #define G(x) GUIDC(#x,x)

@@ -1,0 +1,82 @@
+/// Slow work, done away from the window so it never stutters: reading folders, thumbnails,
+/// trimming and updates.
+namespace library
+
+pub enum Job {
+    Scan { folder: str }
+    Thumb { path: str }
+    View { path: str }
+    Trim { path: str, from: f64, to: f64 }
+    /// Look for an update; `asked` when the user wants to hear the answer.
+    Check { asked: bool }
+    Fetch { release: Release }
+}
+
+pub enum Done {
+    Items { items: Vec<Item> }
+    Thumb { path: str, picture: Option<win.Picture> }
+    View { path: str, picture: win.Picture }
+    Trimmed { path: str }
+    Checked { release: Option<Release>, asked: bool }
+    Fetched { package: str }
+    Failed { why: str }
+}
+
+pub struct Inbox { pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0 }
+
+pub struct Desk { pub inbox: std.sync.Mutex<Inbox>, pub wake: u64 }
+
+pub fn Desk.add(d: Desk, move job: Job) needs { win.Os } {
+    d.inbox.with { mut i => i.jobs.push(job.clone()) }
+    let _ = win.Api.set_event(d.wake)
+}
+
+pub fn Desk.quit(d: Desk) needs { win.Os } {
+    d.inbox.with { mut i => i.quit = true }
+    let _ = win.Api.set_event(d.wake)
+}
+
+pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.co_initialize(0, 2)
+    loop {
+        let (jobs, quit) = d.inbox.with { mut i => (std.mem.take(mut i.jobs), i.quit) }
+        if quit { return }
+        if jobs.len() == 0 { let _ = win.Api.wait(d.wake, 60_000); continue }
+        for j in move jobs {
+            if d.inbox.with({ mut i => i.quit }) { return }
+            let result = run_job(d, move j)
+            let slot = Option<Done>.Some(move result)
+            d.inbox.with { mut i => if std.mem.take(mut slot) is .Some(r) { i.done.push(move r) } }
+        }
+    }
+}
+
+priv fn run_job(d: Desk, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
+    match move job {
+        .Scan(folder) => .Items(scan(folder))
+        .Thumb(path) => {
+            let picture = try { Option<win.Picture>.Some(win.thumbnail(path, 480, 270)?) } catch { win.Error { .. } => .None }
+            .Thumb { path, picture }
+        }
+        .View(path) => {
+            let shown = try {
+                let i = image.decode(std.sys.Fs.read(path)?, image.Caps {})?
+                Option<win.Picture>.Some(win.Picture { w: i.w, h: i.h, rgba: i.pixels })
+            } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
+            match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
+        }
+        .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
+            win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
+        }
+        .Fetch(release) => try {
+            Done.Fetched(fetch(release, { n => note(d, n) })?)
+        } catch {
+            win.Error { what, .. } => .Failed("Could not ${what}")
+            std.sys.IoError { .. } => .Failed("Could not save the update")
+        }
+    }
+}
+
+/// Records how much of an update has arrived. False when it is time to stop.
+priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !i.quit } }
