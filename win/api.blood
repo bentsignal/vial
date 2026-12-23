@@ -36,6 +36,7 @@ pub shareable extern service Api {
     fn local_time(@ptr mut out: [u16]) = "GetLocalTime";
     fn current_thread() -> u64 = "GetCurrentThread";
     fn thread_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
+    fn sound_thread(@ptr class: [u16], mut task: u32) -> u64 = "AvSetMmThreadCharacteristicsW";
     fn priority_class(process: u64, class: u32) -> i32 = "SetPriorityClass";
     fn process_information(process: u64, kind: u32, info: u64, bytes: u32) -> i32 = "SetProcessInformation";
     fn exit_process(code: u32) = "ExitProcess";

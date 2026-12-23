@@ -10,7 +10,9 @@ priv const SLACK: i64 = win.RATE * 3 / 10
 pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
     let _ = win.Api.co_initialize(0, 0)
     let _ = win.Api.mf_startup(win.MF_VERSION, 1)
-    let _ = win.Api.thread_priority(win.Api.current_thread(), 2)
+    // Ahead of everything that is not sound, as Windows does for what plays it.
+    let task: u32 = 0
+    let _ = win.Api.sound_thread(win.wide("Pro Audio"), mut task)
     while !quitting(s) {
         // Clips without sound are better than no clips: try again until it works.
         let _ = try { listen(s)?; true } catch { win.Error { .. } => false }

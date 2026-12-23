@@ -242,7 +242,7 @@ pub struct Echo {
 priv struct Search { on: bool = false, ours: Vec<f32> = [], all: Vec<f32> = [], power: f32 = 0.0, best: f32 = 0.0, place: u64 = 0, lag: u64 = 0 }
 
 /// How many lags are tried between looks at what Windows has.
-priv const STEP: u64 = 600
+priv const STEP: u64 = 1200
 
 @derive(Copy, Eq) priv enum Place { Silent, Sought, Known { lag: i64 }, Lost }
 
@@ -334,8 +334,10 @@ priv fn Search.step(mut s: Search, lags: u64) -> Option<i64> {
     if s.power <= 0.0 { return .Some(NOWHERE) }
     let end = std.num.min(s.lag + lags, REACH * 2)
     for lag in s.lag..end {
-        let sum: f32 = 0.0
-        for i in 0..s.ours.len() { sum += s.ours[i] * s.all[lag + i] }
+        // Quick, or it would be encoded before it is found.
+        let sums = std.simd.f32x8.splat(0.0)
+        for i in 0..COMPARED / 8 { sums = std.simd.f32x8.fma(std.simd.f32x8.load_slice(s.ours, i * 8), std.simd.f32x8.load_slice(s.all, lag + i * 8), sums) }
+        let sum = std.simd.f32x8.reduce_add(sums)
         if sum > s.best { s.best = sum; s.place = lag }
     }
     s.lag = end
