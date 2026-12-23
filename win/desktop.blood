@@ -159,6 +159,12 @@ pub fn time_stamp() -> str needs { Os } {
 
 priv fn two(n: u16) -> str { if n < 10 { "0${n}" } else { "${n}" } }
 
+/// How many bytes still fit on the disk that `dir` is on. Plenty when Windows will not say.
+pub fn room(dir: str) -> u64 needs { Os } {
+    let free: u64 = 0
+    if Api.disk_room(wide(dir).view_of(), mut free, 0, 0) == 0 { 0xffff_ffff_ffff } else { free }
+}
+
 /// Opens a file, folder or program the way Explorer would.
 pub fn open_path(path: str, args: str) needs { Os } {
     let _ = Api.shell_execute(0, wide("open").view_of(), wide(path).view_of(), wide(args).view_of(), 0, 5)

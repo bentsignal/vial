@@ -1,7 +1,8 @@
 """Measures whether recording stays smooth while clips are saved: python tools/smooth.py [LOAD]
 
 Starts out/Vial.exe with settings of its own, shows a moving picture in a window and plays a steady
-tone, presses for three clips that overlap, then saves one that spans them all and looks at it.
+tone. It makes a recording, presses for three clips that overlap meanwhile, then saves one that spans
+them all, and looks at that one and at the recording.
 LOAD is how many processes keep the processor busy; as many as there are cores is a hard test.
 Needs ffmpeg, ffplay and numpy. It puts the settings back and leaves nothing behind.
 
@@ -15,6 +16,7 @@ load = int(sys.argv[1]) if len(sys.argv) > 1 else 0
 SECONDS = 14
 HIGH = 0x80
 CLIP = 0x8001
+RECORD = 0x8008
 user = ctypes.windll.user32
 user.FindWindowExW.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_wchar_p] * 2
 user.FindWindowExW.restype = ctypes.c_void_p
@@ -30,6 +32,25 @@ os.makedirs(os.path.dirname(settings), exist_ok=True)
 json.dump({"seconds": 120, "autostart": False, "hotkeys": [], "folder": work}, open(settings, "w"))
 out = lambda *a: subprocess.run(a, capture_output=True).stdout
 started = []
+
+
+def look(name, path):
+    """Whether every picture is there and in time, and nothing but the tone is heard."""
+    times = np.sort([float(x) for x in out("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path).decode().replace(",", "").split()])
+    gaps = np.diff(times) * 1000
+    print(f"{name}: {len(times) / (times[-1] - times[0]):.1f} frames a second, {(gaps > 20).sum()} late, the worst {gaps.max():.0f} ms")
+    heard = np.frombuffer(out("ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", "48000", "-"), "<f4")
+    t = np.arange(2400) / 48000
+    wave = np.stack([np.sin(2 * np.pi * 440 * t), np.cos(2 * np.pi * 440 * t)], 1)
+    odd = []
+    for i in range(0, len(heard) - 2400, 2400):
+        x = heard[i:i + 2400]
+        rest = abs(x - wave @ np.linalg.lstsq(wave, x, rcond=None)[0]).max()
+        if rest > 0.01:
+            odd.append((round(i / 48000, 2), round(float(rest), 3)))
+    print(f"{name}: odd sound at", odd[:40] or "no time", f"of {len(heard) / 48000:.1f} s")
+
+
 try:
     picture = "testsrc2=size=1280x720:rate=60,noise=alls=60:allf=t"
     tone = "aevalsrc=0.28*sin(2*PI*440*t):s=48000"
@@ -38,6 +59,7 @@ try:
     vial = subprocess.Popen([os.path.join("out", "Vial.exe"), "--background"])
     time.sleep(4)
     started += [subprocess.Popen([sys.executable, "-c", "while 1: pass"]) for _ in range(load)]
+    user.PostMessageW(recorder(), RECORD, 0, 1)
     time.sleep(SECONDS + 3)
     page = mmap.mmap(-1, 4096, "Local\\VialStatus", access=mmap.ACCESS_READ)
     answered = lambda: struct.unpack_from("<Q", page, 32)[0]
@@ -64,24 +86,16 @@ try:
     [t.join() for t in threads]
     time.sleep(3)
     press(3, SECONDS).join()
-    path = max(glob.glob(work + "/*/*.mp4"), key=os.path.getmtime)
-
-    times = np.sort([float(x) for x in out("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path).decode().replace(",", "").split()])
-    gaps = np.diff(times) * 1000
-    print(f"{len(times) / (times[-1] - times[0]):.1f} frames a second, {(gaps > 20).sum()} late, the worst {gaps.max():.0f} ms")
+    clip = max(glob.glob(work + "/*/*.mp4"), key=os.path.getmtime)
+    user.PostMessageW(recorder(), RECORD, 0, 2)
+    time.sleep(5)
+    recording = max(glob.glob(work + "/*/*.mp4"), key=os.path.getmtime)
+    if recording == clip:
+        sys.exit("The recording was not finished.")
     print("answered after", [waits[k] for k in sorted(waits)], "s")
-    heard = np.frombuffer(out("ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", "48000", "-"), "<f4")
-    t = np.arange(2400) / 48000
-    wave = np.stack([np.sin(2 * np.pi * 440 * t), np.cos(2 * np.pi * 440 * t)], 1)
-    odd = []
-    for i in range(0, len(heard) - 2400, 2400):
-        x = heard[i:i + 2400]
-        rest = abs(x - wave @ np.linalg.lstsq(wave, x, rcond=None)[0]).max()
-        if rest > 0.01:
-            odd.append((round(i / 48000, 2), round(float(rest), 3)))
-    end = len(heard) / 48000
-    print("clips were asked for at", [round(end - (presses[-1] - p), 2) for p in presses[:-1]], "s")
-    print("odd sound at", odd[:40] or "no time")
+    print("clips were asked for at", [round(presses[-1] - p, 2) for p in presses[:-1]], "s before the end of the last")
+    look("clip", clip)
+    look("recording", recording)
 finally:
     for p in started:
         p.kill()

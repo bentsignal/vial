@@ -9,9 +9,12 @@ written in [Blood](https://blood-lang.org).
   desktop when there is none. There are no modes.
 - Hotkeys save the last 10 seconds up to 10 minutes, or take a screenshot. Alt + F6 and Alt + F7 to
   start with; set as many as you like in Settings.
-- Stream Deck buttons do the same without pressing any keys. Settings has a button that adds them.
+- It also records from start to stop, for as long as you like: with Alt + F8, the button in the window or
+  the icon by the clock. You can save clips meanwhile.
+- Stream Deck buttons do the same without pressing any keys, and the one that records is red while it does.
+  Settings has a button that adds them.
 - The history is held in memory, encoded by the graphics card. Nothing is written to the disk until
-  you save a clip.
+  you save a clip or start a recording.
 - The window with your clips is a separate program, so it uses nothing while it is closed. It plays,
   trims, copies and deletes clips, remembers where you were trimming, and holds the settings.
 - Counter-Strike clips show where you got kills and where you died. The game itself reports them, through
@@ -19,4 +22,4 @@ written in [Blood](https://blood-lang.org).
 - Clips are ordinary MP4 files in `Videos\Vial`, in a folder for each game.
 - New versions show up as a button in the window.
 
-From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe quit`.
+From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to start and stop, `Vial.exe quit`.

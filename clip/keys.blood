@@ -10,6 +10,8 @@ pub struct Hotkey {
     pub with: u32 = 0
     /// The length of the clip it saves, or 0 for a screenshot.
     pub seconds: u32 = 30
+    /// It starts a recording, or stops it, whatever `seconds` says.
+    pub record: bool = false
 }
 
 pub const ALT: u32 = 1
@@ -19,7 +21,7 @@ pub const WIN: u32 = 8
 
 /// What new installations start with: keys that games and other recorders leave alone.
 pub fn first_hotkeys() -> Vec<Hotkey> {
-    [Hotkey { key: 0x75, with: ALT, seconds: 30 }, Hotkey { key: 0x76, with: ALT, seconds: 0 }]
+    [Hotkey { key: 0x75, with: ALT, seconds: 30 }, Hotkey { key: 0x76, with: ALT, seconds: 0 }, Hotkey { key: 0x77, with: ALT, record: true }]
 }
 
 /// `Ctrl + Alt + F8`

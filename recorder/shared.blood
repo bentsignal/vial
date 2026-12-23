@@ -1,6 +1,9 @@
 /// What the recorder's tasks share.
 namespace recorder
 
+/// A recording the user asked for: since when, and until when once they asked for its end.
+@derive(Copy) pub struct Reel { pub from: i64, pub to: Option<i64> = .None }
+
 @derive(Copy) pub enum Request { Clip { id: u64, seconds: u32, at: i64 }, Screenshot { id: u64 } }
 
 pub struct Control {
@@ -9,6 +12,8 @@ pub struct Control {
     pub version: u64 = 0
     pub quit: bool = false
     pub requests: Vec<Request> = []
+    /// Recordings that are not finished on the disk, oldest first. Only the last may have no end yet.
+    pub reels: Vec<Reel> = []
     pub target: win.Target
     /// The game's name, or `Desktop`.
     pub source: str = "Desktop"
@@ -32,6 +37,19 @@ pub struct Shared {
     pub wake: u64
     /// Set when the marks task has to look at the settings again.
     pub marks_wake: u64
+    /// Set when a recording was started or stopped.
+    pub tape_wake: u64
+    /// Set just before Vial makes a sound.
+    pub sound_wake: u64
+}
+
+/// Tells everyone who looks that a new file is there.
+pub fn announce(s: Shared, path: str) needs { std.Unsafe } {
+    // More than one task saves.
+    s.control.with { mut c =>
+        s.page.set_text(.File, path)
+        s.page.set(.Saved, s.page.get(.Saved) + 1)
+    }
 }
 
 pub fn quitting(s: Shared) -> bool { s.control.with { mut c => c.quit } }

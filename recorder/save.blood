@@ -22,10 +22,7 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { s.page.set_text(.Error, "Could not make a PNG"); "" }
                 std.sys.IoError { .. } => { s.page.set_text(.Error, "Could not write to ${folder(s)}"); "" }
             }
-            if saved.len() > 0 {
-                s.page.set_text(.File, saved)
-                s.page.set(.Saved, s.page.get(.Saved) + 1)
-            }
+            if saved.len() > 0 { announce(s, saved) }
             // The result goes first: whoever waits looks at the request number.
             s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
             s.page.set(.Request, id)
@@ -39,12 +36,17 @@ pub fn folder(s: Shared) -> str needs { win.Os, std.Unsafe } {
     if chosen.len() > 0 { chosen } else { "${win.known_folder(win.FOLDER_VIDEOS)}\\Vial" }
 }
 
-/// A new file's path without its extension: `folder\Game\Game 2026-12-22 21.03.11`.
+/// A new file's path: `folder\Game\Game 2026-12-22 21.03.11.mp4`.
 priv fn new_path(s: Shared, ending: str) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { std.sys.IoError } {
-    let name = clip.file_name(s.control.with { mut c => c.source.clone() })
-    let dir = "${folder(s)}\\${name}"
+    path_for(folder(s), s.control.with({ mut c => c.source.clone() }), win.time_stamp(), ending)?
+}
+
+/// The same for something of another time. Makes the folder too.
+pub fn path_for(root: str, source: str, stamp: str, ending: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = clip.file_name(source)
+    let dir = "${root}\\${name}"
     std.sys.Fs.make_dir_all(dir)?
-    let base = "${dir}\\${name} ${win.time_stamp()}"
+    let base = "${dir}\\${name} ${stamp}"
     let path = "${base}${ending}"
     let n: u64 = 2
     while std.sys.Fs.exists(path)? { path = "${base} (${n})${ending}"; n += 1 }

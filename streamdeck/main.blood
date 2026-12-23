@@ -2,7 +2,9 @@
 ///
 ///     VialDeck.exe -port 28196 -pluginUUID ID -registerEvent registerPlugin -info {...}
 ///
-/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, and `...screenshot`.
+/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, `...screenshot` and `...record`. A key
+/// shows nothing when all went well, as the sound has said so, and a warning when it did not. The record
+/// key is red for as long as a recording is made, whoever started it.
 namespace streamdeck
 
 /// A message from the Stream Deck; other fields are ignored.
@@ -11,11 +13,22 @@ struct Heard { event: str = "", action: str = "", context: str = "" }
 
 @derive(std.Json) struct Hello { event: str, uuid: str }
 @derive(std.Json) struct Show { event: str, context: str }
+@derive(std.Json) struct Turn { event: str = "setState", context: str, payload: Look }
+/// 1 while recording.
+@derive(std.Json) struct Look { state: u32 }
 
 /// A key press the recorder has not answered yet.
-struct Waiting { id: u64, context: str, until: i64 }
+struct Waiting {
+    id: u64, context: str, until: i64
+    /// For the record key, what the page said about recording when it was pressed. It is answered when
+    /// that changes.
+    since: Option<u64> = .None
+}
 
-struct Desk { waiting: std.sync.Mutex<Vec<Waiting>>, quit: std.sync.Mutex<bool>, wake: u64, socket: win.Socket }
+/// A record key that is on show, and whether it is red. Nothing until that is known.
+struct Key { context: str, red: Option<bool> = .None }
+
+struct Desk { waiting: std.sync.Mutex<Vec<Waiting>>, keys: std.sync.Mutex<Vec<Key>>, quit: std.sync.Mutex<bool>, wake: u64, socket: win.Socket }
 
 priv const PREFIX: str = "com.bentsignal.vial."
 priv const NEVER: u64 = 0xffff_ffff_ffff_ffffu64
@@ -27,7 +40,7 @@ pub fn main() -> u8 {
         let port = std.num.parse_u64(value_of(args, "-port")) ?? 0
         let socket = try { win.Socket.open(port.to_u32())? } catch { win.Error { .. } => return 1 }
         let _ = socket.send(std.json.encode(Hello { event: value_of(args, "-registerEvent"), uuid: value_of(args, "-pluginUUID") }))
-        let d = Desk { waiting: std.sync.Mutex.new([]), quit: std.sync.Mutex.new(false), wake: win.Api.create_event(0, 0, 0, 0), socket }
+        let d = Desk { waiting: std.sync.Mutex.new([]), keys: std.sync.Mutex.new([]), quit: std.sync.Mutex.new(false), wake: win.Api.create_event(0, 0, 0, 0), socket }
         scope(max_concurrency = 1) {
             let answers = fork { answer(d) }
             listen(d)
@@ -35,8 +48,9 @@ pub fn main() -> u8 {
             let _ = win.Api.set_event(d.wake)
             answers.join_ok()
         }
-        let Desk { waiting, quit, .. } = move d
+        let Desk { waiting, keys, quit, .. } = move d
         let _ = waiting.into_inner()
+        let _ = keys.into_inner()
         let _ = quit.into_inner()
         socket.close()
         0
@@ -49,13 +63,14 @@ priv fn value_of(args: [str], name: str) -> str {
     ""
 }
 
-priv enum Wanted { Clip { seconds: u32 }, Screenshot, Unknown }
+priv enum Wanted { Clip { seconds: u32 }, Screenshot, Record, Unknown }
 
 /// What a key asks for.
 priv fn wanted(action: str) -> Wanted {
     if !action.starts_with(PREFIX) { return .Unknown }
     let name = action[PREFIX.len()..]
     if name == "screenshot" { return .Screenshot }
+    if name == "record" { return .Record }
     let seconds = if name.starts_with("clip") { std.num.parse_u64(name[4..]) ?? 0 } else { 0 }
     if seconds > 0 && seconds <= 600 { .Clip(seconds.to_u32()) } else { .Unknown }
 }
@@ -65,25 +80,58 @@ priv fn listen(d: Desk) needs { win.Os, std.Unsafe } {
     let last: u64 = 0
     while d.socket.receive() is .Some(text) {
         let heard = try { std.json.decode<Heard>(text)? } catch { std.json.Bad { .. } => Heard {} }
+        let what = wanted(heard.action)
+        if what is .Record && (heard.event == "willAppear" || heard.event == "willDisappear") {
+            d.keys.with { mut keys =>
+                keys = [k.clone() for k in keys if k.context != heard.context]
+                if heard.event == "willAppear" { keys.push(Key { context: heard.context.clone() }) }
+            }
+            let _ = win.Api.set_event(d.wake)
+        }
         if heard.event != "keyDown" { continue }
         // Numbers only grow, which `settle` relies on.
         last = std.num.max(last + 1, win.now().to_u64())
         // Only `answer` writes to the socket, so a press that got nowhere goes there too, expired.
-        let sent = press(wanted(heard.action), last)
-        let w = Waiting { id: if sent { last } else { NEVER }, context: heard.context.clone(), until: if sent { win.now() + 20 * SECOND } else { 0 } }
+        let since = if what is .Record { Option<u64>.Some(recording()) } else { Option<u64>.None }
+        let sent = press(what, last)
+        let patience = if since.is_some() { 3 * SECOND } else { 20 * SECOND }
+        let w = Waiting { id: if sent { last } else { NEVER }, context: heard.context.clone(), until: if sent { win.now() + patience } else { 0 }, since }
         d.waiting.with { mut all => all.push(w.clone()) }
         let _ = win.Api.set_event(d.wake)
     }
 }
 
-/// Shows on the keys how their requests went. Sleeps while there are none.
+/// Since when the recorder makes a recording, or 0.
+priv fn recording() -> u64 needs { win.Os, std.Unsafe } {
+    let .Some(page) = win.Page.open() else { return 0 }
+    let since = if win.recorder_window() != 0 { page.get(.Recording) } else { 0 }
+    page.close()
+    since
+}
+
+/// Shows on the keys how their requests went, and whether a recording is made. Sleeps while there is
+/// no such key and nothing to answer.
 priv fn answer(d: Desk) needs { win.Os, std.Unsafe } {
     loop {
         let busy = d.waiting.with { mut all => all.len() > 0 }
-        let _ = win.Api.wait(d.wake, if busy { 30 } else { 0xffff_ffff })
+        let watching = d.keys.with { mut keys => keys.len() > 0 }
+        let _ = win.Api.wait(d.wake, if busy { 30 } else if watching { 250 } else { 0xffff_ffff })
         if d.quit.with({ mut q => q }) { return }
         settle(d)
+        colour(d)
     }
+}
+
+/// Makes the record keys red, or not.
+priv fn colour(d: Desk) needs { win.Os, std.Unsafe } {
+    if d.keys.with({ mut keys => keys.len() == 0 }) { return }
+    let red = recording() != 0
+    let old = d.keys.with { mut keys =>
+        let old = [k.context.clone() for k in keys if k.red != .Some(red)]
+        if old.len() > 0 { keys = [Key { context: k.context.clone(), red: .Some(red) } for k in keys] }
+        old
+    }
+    for context in old { let _ = d.socket.send(std.json.encode(Turn { context: context.clone(), payload: Look { state: if red { 1 } else { 0 } } })) }
 }
 
 /// Sends the recorder a key press. When it is not running, starts it for the next one.
@@ -91,13 +139,14 @@ priv fn press(what: Wanted, id: u64) -> bool needs { win.Os, std.Unsafe } {
     let sent = match what {
         .Clip(seconds) => win.ask(win.ASK_CLIP, id, seconds.to_u64())
         .Screenshot => win.ask(win.ASK_SCREENSHOT, id, 0)
+        .Record => win.ask(win.ASK_RECORD, id, 0)
         .Unknown => return false
     }
     if !sent { win.open_path("${win.known_folder(win.FOLDER_LOCAL)}\\Vial\\current\\Vial.exe", "--background") }
     sent
 }
 
-/// Shows a tick or a warning on every key the recorder has answered.
+/// Shows a warning on every key whose request failed.
 priv fn settle(d: Desk) needs { win.Os, std.Unsafe } {
     let answered: u64 = 0
     let good = false
@@ -107,15 +156,20 @@ priv fn settle(d: Desk) needs { win.Os, std.Unsafe } {
         page.close()
     }
     let now = win.now()
+    let since = recording()
     // The recorder answers in order, so a later answer means the earlier ones are finished too.
-    let done = d.waiting.with { mut all =>
-        let done: Vec<Waiting> = []
+    let failed = d.waiting.with { mut all =>
+        let bad: Vec<Waiting> = []
         let left: Vec<Waiting> = []
-        for w in all { if answered >= w.id || now > w.until { done.push(w.clone()) } else { left.push(w.clone()) } }
+        for w in all {
+            let done = if w.since is .Some(before) { since != before } else { answered > w.id || answered == w.id && good }
+            if done { continue }
+            if now > w.until || w.since.is_none() && answered == w.id { bad.push(w.clone()) } else { left.push(w.clone()) }
+        }
         all = left
-        done
+        bad
     }
-    for w in done { show(d, if answered > w.id || answered == w.id && good { "showOk" } else { "showAlert" }, w.context) }
+    for w in failed { show(d, "showAlert", w.context) }
 }
 
 priv fn show(d: Desk, event: str, context: str) needs { win.Os } { let _ = d.socket.send(std.json.encode(Show { event: event.clone(), context: context.clone() })) }
@@ -123,6 +177,7 @@ priv fn show(d: Desk, event: str, context: str) needs { win.Os } { let _ = d.soc
 test "keys say what they want" {
     assert wanted("com.bentsignal.vial.clip120") is .Clip(120)
     assert wanted("com.bentsignal.vial.screenshot") is .Screenshot
+    assert wanted("com.bentsignal.vial.record") is .Record
     assert wanted("com.bentsignal.vial.other") is .Unknown
 }
 

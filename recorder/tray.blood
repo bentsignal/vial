@@ -19,7 +19,7 @@ pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api }
     // The shell sends the icon's clicks straight here, past the message loop. Requests arrive here
     // only while the menu is up, which has a loop of its own. Both close the menu and go in line.
     let click = msg == win.FROM_TRAY && (l & 0xffff == CLICK || l & 0xffff == RIGHT_CLICK)
-    if click || msg == HOTKEY || msg >= win.ASK_CLIP && msg <= win.ASK_KEYS {
+    if click || msg == HOTKEY || msg >= win.ASK_CLIP && msg <= win.ASK_LAST {
         let _ = win.Api.end_menu()
         let _ = win.Api.post_message(hwnd, msg, w, l)
         return 0
@@ -48,7 +48,10 @@ pub fn create_window() -> u64 needs { win.Os, std.Unsafe, Proc } {
     win.Api.create_window(0x80, class.view_of(), win.wide("Vial").view_of(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
 }
 
-@derive(Copy) pub struct Tray { hwnd: u64, data: u64, good: u64, bad: u64 }
+@derive(Copy) pub struct Tray { hwnd: u64, data: u64, good: u64, bad: u64, busy: u64 }
+
+/// What the icon shows: ready for clips, not working, or making a recording.
+@derive(Copy, Eq) pub enum Face { Ready, Failed, Recording }
 
 pub fn Tray.new(hwnd: u64) -> Tray needs { win.Os, std.Unsafe } {
     let data = win.zalloc(win.SIZEOF_NOTIFYICONDATAW)
@@ -56,7 +59,7 @@ pub fn Tray.new(hwnd: u64) -> Tray needs { win.Os, std.Unsafe } {
     win.wr64(data, 8, hwnd)
     win.wr32(data, win.NOTIFYICONDATAW_uID, 1)
     win.wr32(data, win.NOTIFYICONDATAW_uCallbackMessage, win.FROM_TRAY)
-    Tray { hwnd, data, good: icon(ICON), bad: icon(ICON_ERROR) }
+    Tray { hwnd, data, good: icon(ICON), bad: icon(ICON_ERROR), busy: icon(ICON_RECORDING) }
 }
 
 priv fn icon(png: [u8]) -> u64 needs { win.Os } {
@@ -65,20 +68,20 @@ priv fn icon(png: [u8]) -> u64 needs { win.Os } {
 }
 
 /// Shows the icon with `tip`; `again` when the taskbar has forgotten it.
-pub fn Tray.show(t: Tray, tip: str, healthy: bool, again: bool) needs { win.Os, std.Unsafe } {
+pub fn Tray.show(t: Tray, tip: str, face: Face, again: bool) needs { win.Os, std.Unsafe } {
     // NIF_MESSAGE | NIF_ICON | NIF_TIP
     win.wr32(t.data, win.NOTIFYICONDATAW_uFlags, 7)
-    win.wr64(t.data, win.NOTIFYICONDATAW_hIcon, if healthy { t.good } else { t.bad })
+    win.wr64(t.data, win.NOTIFYICONDATAW_hIcon, match face { .Ready => t.good, .Failed => t.bad, .Recording => t.busy })
     win.put_wide(t.data + win.NOTIFYICONDATAW_szTip, tip, 127)
     let _ = win.Api.notify_icon(if again { 0 } else { 1 }, t.data)
 }
 
 pub fn Tray.remove(t: Tray) needs { win.Os } { let _ = win.Api.notify_icon(2, t.data) }
 
-@derive(Copy, Eq) pub enum Choice { Nothing, Library, Update, Clip { seconds: u32 }, Screenshot, Folder, Quit }
+@derive(Copy, Eq) pub enum Choice { Nothing, Library, Update, Clip { seconds: u32 }, Screenshot, Record, Folder, Quit }
 
 /// Shows the menu at the pointer and waits for a choice.
-pub fn Tray.menu(t: Tray, s: clip.Settings) -> Choice needs { win.Os } {
+pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { win.Os } {
     let menu = win.Api.create_menu()
     let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Vial").view_of())
     let _ = win.Api.append_menu(menu, 0, 2, win.wide("Open clips folder").view_of())
@@ -87,6 +90,7 @@ pub fn Tray.menu(t: Tray, s: clip.Settings) -> Choice needs { win.Os } {
         if seconds <= s.seconds { let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}${shortcut(s, seconds)}").view_of()) }
     }
     let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot${shortcut(s, 0)}").view_of())
+    let _ = win.Api.append_menu(menu, 0, 6, win.wide("${if recording { "Stop recording" } else { "Start recording" }}${record_shortcut(s)}").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
     let _ = win.Api.append_menu(menu, 0, 5, win.wide("Update Vial").view_of())
     let _ = win.Api.append_menu(menu, 0, 4, win.wide("Quit Vial").view_of())
@@ -107,6 +111,7 @@ pub fn Tray.menu(t: Tray, s: clip.Settings) -> Choice needs { win.Os } {
         3 => .Screenshot
         4 => .Quit
         5 => .Update
+        6 => .Record
         n if n > 100 => .Clip((n - 100).to_u32())
         _ => .Nothing
     }
@@ -114,7 +119,12 @@ pub fn Tray.menu(t: Tray, s: clip.Settings) -> Choice needs { win.Os } {
 
 /// The hotkey that does the same, for the right of the menu.
 priv fn shortcut(s: clip.Settings, seconds: u32) -> str {
-    for h in s.hotkeys { if h.seconds == seconds && h.key != 0 { return "\t${h.name()}" } }
+    for h in s.hotkeys { if h.seconds == seconds && h.key != 0 && !h.record { return "\t${h.name()}" } }
+    ""
+}
+
+priv fn record_shortcut(s: clip.Settings) -> str {
+    for h in s.hotkeys { if h.record && h.key != 0 { return "\t${h.name()}" } }
     ""
 }
 

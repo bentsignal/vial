@@ -1,0 +1,230 @@
+/// A recording on its way to the disk, for as long as the user likes. The file grows by one piece for
+/// each block of the ring. A piece starts with what its frames are, so that a recording can still be
+/// finished after the power went out, and finishing it writes no frames again.
+///
+///     ftyp | free: what the streams are | mdat: piece, piece, piece ... | moov
+///
+/// Until the end there is no `moov`, and `mdat` does not say how long it is.
+namespace clip
+
+priv const MAGIC: str = "vialtape"
+/// Longer than this and the numbers of an MP4 file run out, so another file starts.
+pub const LONGEST: i64 = 12 * 3600 * SECOND
+
+pub struct Tape {
+    pub movie: Movie
+    /// The game's name, or `Desktop`.
+    pub source: str = "Desktop"
+    /// How long the file is so far.
+    pub size: u64
+    /// Where `mdat` starts.
+    data: u64
+}
+
+/// The bytes a recording starts with. `sound` is AAC's AudioSpecificConfig.
+pub fn tape_head(f: Format, sound: [u8], from: i64) -> Vec<u8> {
+    let o: Vec<u8> = []
+    file_type(mut o)
+    let b = open_box(mut o, "free")
+    o.push_str(MAGIC)
+    o.push_u32_be(1)
+    o.push_u64_be(from.to_u64())
+    o.push_u32_be(f.width)
+    o.push_u32_be(f.height)
+    o.push_u32_be(if f.hevc { 1 } else { 0 })
+    let video = if f.hevc { hevc_config(f.params) } else { avc_config(f.params) }
+    o.push_u32_be(video.len().to_u32())
+    o.push_u32_be(sound.len().to_u32())
+    o.push_bytes(video)
+    o.push_bytes(sound)
+    close_box(mut o, b)
+    o.push_u32_be(1)
+    o.push_str("mdat")
+    o.push_u64_be(16)
+    o
+}
+
+/// A block of the ring, as it goes into the file.
+pub fn tape_piece(media: Media, b: Block, mut o: Vec<u8>) {
+    let at = open_box(mut o, if media == .Video { "vide" } else { "soun" })
+    o.push_u32_be(b.samples.len().to_u32())
+    for s in b.samples { o.push_u64_be(s.at.to_u64()); o.push_u32_be(s.size) }
+    o.push_bytes(b.data)
+    close_box(mut o, at)
+}
+
+/// What is being played, and what happened since the last note.
+pub fn tape_note(source: str, place: str, marks: Vec<Mark>) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let at = open_box(mut o, "note")
+    o.push_u32_be(marks.len().to_u32())
+    for m in marks { o.push_u64_be(m.at.to_u64()); o.push_u32_be(m.what.number()) }
+    o.push_u32_be(source.len().to_u32())
+    o.push_str(source)
+    o.push_str(place)
+    close_box(mut o, at)
+    o
+}
+
+/// Reads what a recording starts with. Nothing when it is something else.
+pub fn Tape.open(head: [u8]) -> Option<Tape> {
+    let .Some(first) = box_at(head, 0) else { return .None }
+    let .Some(about) = box_at(head, first.2) else { return .None }
+    let at = first.2 + about.1
+    if about.0 != "free" || at + 40 > head.len() || std.text.from_utf8_lossy(head[at..at + 8]) != MAGIC { return .None }
+    let video = be32(head, at + 32).to_u64()
+    let sound = be32(head, at + 36).to_u64()
+    if at + 40 + video + sound > head.len() || first.2 + about.2 != at + 40 + video + sound { return .None }
+    let data = first.2 + about.2
+    let v = Stream { media: .Video, width: be32(head, at + 20), height: be32(head, at + 24), hevc: be32(head, at + 28) == 1, config: head[at + 40..at + 40 + video].to_vec() }
+    let a = Stream { media: .Audio, config: head[at + 40 + video..at + 40 + video + sound].to_vec() }
+    .Some(Tape { movie: Movie { from: be64(head, at + 12).to_i64(), streams: [v, a] }, size: data + 16, data })
+}
+
+/// How much of a piece must be read to know what is in it, and how long all of it is, from its first
+/// 12 bytes. Nothing after the last piece.
+pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
+    let .Some(b) = box_at(d, 0) else { return .None }
+    let (kind, head, whole) = b
+    if head != 8 || d.len() < 12 { return .None }
+    if kind == "note" { return .Some((whole, whole)) }
+    if kind != "vide" && kind != "soun" { return .None }
+    let index = 12 + be32(d, 8).to_u64() * 12
+    if index > whole { .None } else { .Some((index, whole)) }
+}
+
+/// Takes in a piece that is at the end of the file now, or its start as far as `tape_next` says.
+pub fn Tape.take(mut t: Tape, d: [u8]) {
+    let .Some(next) = tape_next(d) else { return }
+    if d.len() < next.0 { return }
+    let kind = d[4]
+    let n = be32(d, 8).to_u64()
+    if kind == 'n' {
+        let at: u64 = 12
+        for _ in 0..n {
+            if what_of(be32(d, at + 8)) is .Some(what) { t.movie.marks.push(Mark { at: be64(d, at).to_i64(), what }) }
+            at += 12
+        }
+        let name = be32(d, at).to_u64()
+        if at + 4 + name <= next.0 {
+            t.source = std.text.from_utf8_lossy(d[at + 4..at + 4 + name])
+            // Between matches the game names no map.
+            if at + 4 + name < next.0 { t.movie.place = std.text.from_utf8_lossy(d[at + 4 + name..next.0]) }
+        }
+    } else if n > 0 {
+        let c = Chunk { start: be64(d, 12).to_i64(), samples: Vec.with_capacity(n), bytes: next.1 - next.0, offset: t.size + next.0 }
+        for i in 0..n { c.samples.push(Sample { at: be64(d, 12 + i * 12).to_i64(), size: be32(d, 20 + i * 12) }) }
+        let which: u64 = if kind == 'v' { 0 } else { 1 }
+        t.movie.streams[which].chunks.push(move c)
+    }
+    t.size += next.1
+}
+
+/// The time just after the last picture.
+pub fn Tape.end(t: Tape) -> i64 {
+    let chunks = t.movie.streams[0].chunks
+    if chunks.len() == 0 { return t.movie.from }
+    let last = chunks[chunks.len() - 1].samples
+    last[last.len() - 1].at + SECOND / 60
+}
+
+/// What finishes the file.
+pub struct Ending {
+    /// Goes to `Tape.size`, where the pieces end.
+    pub moov: Vec<u8>
+    /// Then this goes to `at`, and the file is whole.
+    pub at: u64
+    pub length: Vec<u8>
+}
+
+/// Ends the recording at `to`. Nothing when it holds no picture.
+pub fn Tape.finish(move t: Tape, to: i64) -> Option<Ending> {
+    let size = t.size
+    let data = t.data
+    let m = move t.movie
+    if m.streams[0].chunks.len() == 0 { return .None }
+    let from = std.num.max(m.from, m.streams[0].chunks[0].start)
+    if to <= from { return .None }
+    if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) }
+    let m = (move m).cut(from, to)
+    if m.streams[0].chunks.len() == 0 { return .None }
+    if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
+    let offsets: Vec<Vec<u64>> = [[c.offset for c in s.chunks] for s in m.streams]
+    let moov: Vec<u8> = []
+    m.index(offsets, size > 0xf000_0000, mut moov)
+    let length: Vec<u8> = []
+    length.push_u64_be(size - data)
+    .Some(Ending { moov, at: data + 8, length })
+}
+
+priv fn sample_tape() -> (Vec<u8>, Tape) fails { BadMovie } {
+    let file = tape_head(Format { width: 1920, height: 1080, params: [b"\x67\x64\x00\x29sps".to_vec(), b"\x68pps".to_vec()] }, b"\x11\x90", 5 * SECOND / 2)
+    let .Some(t) = Tape.open(file) else { fail BadMovie { why: "no tape" } }
+    let pieces: Vec<Vec<u8>> = []
+    for i in 2..6i64 {
+        let start = i * SECOND
+        let v = Block { start }
+        for k in 0..60i64 { v.samples.push(Sample { at: start + k * SECOND / 60, size: 2 }); v.data.push(i.to_u8()); v.data.push(k.to_u8()) }
+        let a = Block { start }
+        for k in 0..46i64 { a.samples.push(Sample { at: start + k * 1024 * SECOND / 48_000, size: 1 }); a.data.push(k.to_u8()) }
+        let piece: Vec<u8> = []
+        tape_piece(.Video, v, mut piece)
+        pieces.push(piece)
+        let piece: Vec<u8> = []
+        tape_piece(.Audio, a, mut piece)
+        pieces.push(piece)
+        if i == 3 { pieces.push(tape_note("Counter-Strike 2", "Mirage", [Mark { at: 3 * SECOND, what: .Kill }])) }
+        if i == 4 { pieces.push(tape_note("Counter-Strike 2", "", [Mark { at: 9 * SECOND / 2, what: .Death }])) }
+    }
+    for p in pieces { t.take(p); file.push_bytes(p) }
+    (file, t)
+}
+
+/// The film in a finished file.
+priv fn reread(file: Vec<u8>) -> Movie fails { BadMovie } {
+    let at: u64 = 0
+    while box_at(file, at) is .Some(b) {
+        if b.0 == "moov" { return parse(file[at + b.1..at + b.2])? }
+        at += b.2
+    }
+    fail BadMovie { why: "no moov" }
+}
+
+priv fn finished(move file: Vec<u8>, move t: Tape, to: i64) -> Vec<u8> {
+    let f = file
+    f.truncate(t.size)
+    let .Some(e) = (move t).finish(to) else { return [] }
+    f.push_bytes(e.moov)
+    for i in 0..8u64 { f[e.at + i] = e.length[i] }
+    f
+}
+
+test "a finished recording is an ordinary film" {
+    let (file, t) = sample_tape()?
+    assert file.len() == t.size && t.source == "Counter-Strike 2" && 6 * SECOND - t.end() < 10
+    let file = finished(file, t, 11 * SECOND / 2)
+    let m = reread(file)?
+    assert m.to == 3 * SECOND && m.streams.len() == 2 && m.place == "Mirage"
+    assert m.marks == [Mark { at: SECOND / 2, what: .Kill }, Mark { at: 2 * SECOND, what: .Death }]
+    // It starts inside the first block, and stops inside the last.
+    assert m.streams[0].chunks.len() == 4 && m.streams[0].chunks[0].start == 0 - SECOND / 2 && m.streams[0].chunks[3].samples.len() == 30
+    for s in m.streams { for c in s.chunks { assert file[c.offset + c.bytes - 1].to_u64() == c.samples.len() - 1 } }
+    assert file[m.streams[0].chunks[2].offset] == 4
+}
+
+test "a recording that was cut off is finished with what there is" {
+    let (whole, _) = sample_tape()?
+    for lost in [0u64, 1, 700, 1500] {
+        let file = whole[0..whole.len() - lost].to_vec()
+        let .Some(t) = Tape.open(file[0..200]) else { assert false; return }
+        loop {
+            let .Some(next) = tape_next(file[t.size..std.num.min(t.size + 12, file.len())]) else { break }
+            if t.size + next.1 > file.len() { break }
+            t.take(file[t.size..t.size + next.0])
+        }
+        let end = t.end()
+        let m = reread(finished(file, t, end))?
+        assert m.streams[0].chunks.len() == if lost < 2 { 4 } else { 3 }
+    }
+    assert Tape.open(b"something else entirely, but long enough to look into").is_none()
+}

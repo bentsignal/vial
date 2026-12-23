@@ -52,13 +52,13 @@ pub fn Movie.order(m: Movie) -> Vec<Place> {
     out
 }
 
-priv fn open_box(mut o: Vec<u8>, kind: str) -> u64 {
+pub fn open_box(mut o: Vec<u8>, kind: str) -> u64 {
     let at = o.len()
     o.push_u32_be(0)
     o.push_str(kind)
     at
 }
-priv fn close_box(mut o: Vec<u8>, at: u64) { let n = o.len() - at; o.put_u32_be(at, n.to_u32()) }
+pub fn close_box(mut o: Vec<u8>, at: u64) { let n = o.len() - at; o.put_u32_be(at, n.to_u32()) }
 priv fn zeros(mut o: Vec<u8>, n: u64) { for _ in 0..n { o.push(0) } }
 
 /// Time in 100 ns units to a stream's own clock.
@@ -74,18 +74,31 @@ pub fn Movie.header(m: Movie, order: Vec<Place>) -> Vec<u8> {
     write_header(m, order, first.len(), total, wide)
 }
 
-priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: bool) -> Vec<u8> {
-    let o: Vec<u8> = []
+pub fn file_type(mut o: Vec<u8>) {
     let b = open_box(mut o, "ftyp")
     o.push_str("isom")
     o.push_u32_be(0x200)
     o.push_str("isomiso2mp41")
     close_box(mut o, b)
+}
+
+priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: bool) -> Vec<u8> {
+    let o: Vec<u8> = []
+    file_type(mut o)
 
     let offsets: Vec<Vec<u64>> = [[0u64 for _ in s.chunks] for s in m.streams]
     let at = base
     for p in order { offsets[p.stream][p.chunk] = at; at += m.streams[p.stream].chunks[p.chunk].bytes }
+    m.index(offsets, wide, mut o)
 
+    o.push_u32_be(1)
+    o.push_str("mdat")
+    o.push_u64_be(total + 16)
+    o
+}
+
+/// The `moov` box: all about the clip but its frames, whose chunks are at `offsets` in the file.
+pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>) {
     let length = scale(m.to - m.from, VIDEO_RATE).to_u32()
     let moov = open_box(mut o, "moov")
     let b = open_box(mut o, "mvhd")
@@ -102,11 +115,6 @@ priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: b
     notes(mut o, m)
     for i in 0..m.streams.len() { track(mut o, m, m.streams[i], i.to_u32() + 1, length, offsets[i], wide) }
     close_box(mut o, moov)
-
-    o.push_u32_be(1)
-    o.push_str("mdat")
-    o.push_u64_be(total + 16)
-    o
 }
 
 /// What Vial knows about a clip, in a box of its own that players skip. It comes before the tracks, so
@@ -357,8 +365,8 @@ pub fn box_at(d: [u8], at: u64) -> Option<(str, u64, u64)> {
 }
 
 /// Numbers of a box; 0 past its end, so that a damaged file is refused and nothing worse.
-priv fn be32(d: [u8], at: u64) -> u32 { if at + 4 > d.len() { return 0 }; d[at].to_u32() << 24 | d[at + 1].to_u32() << 16 | d[at + 2].to_u32() << 8 | d[at + 3].to_u32() }
-priv fn be64(d: [u8], at: u64) -> u64 { be32(d, at).to_u64() << 32 | be32(d, at + 4).to_u64() }
+pub fn be32(d: [u8], at: u64) -> u32 { if at + 4 > d.len() { return 0 }; d[at].to_u32() << 24 | d[at + 1].to_u32() << 16 | d[at + 2].to_u32() << 8 | d[at + 3].to_u32() }
+pub fn be64(d: [u8], at: u64) -> u64 { be32(d, at).to_u64() << 32 | be32(d, at + 4).to_u64() }
 priv fn be16(d: [u8], at: u64) -> u32 { if at + 2 > d.len() { return 0 }; d[at].to_u32() << 8 | d[at + 1].to_u32() }
 
 /// The body of the first box at `path` below `d`, or empty.

@@ -4,6 +4,7 @@
 ///     Vial.exe --background    start recording without opening anything
 ///     Vial.exe clip 30         save the last 30 seconds
 ///     Vial.exe screenshot      take a screenshot
+///     Vial.exe record          start a recording, or stop it
 ///     Vial.exe reload          use the settings file as it is now
 ///     Vial.exe quit
 namespace recorder
@@ -21,6 +22,7 @@ pub fn main() -> u8 {
         match first {
             "clip" => return command(win.ASK_CLIP, if args.len() > 1 { std.num.parse_u64(args[1]) ?? 30 } else { 30 })
             "screenshot" => return command(win.ASK_SCREENSHOT, 0)
+            "record" => return command(win.ASK_RECORD, 0)
             "reload" => return command(win.ASK_RELOAD, 0)
             "quit" => return command(win.ASK_QUIT, 0)
             _ => {}
@@ -40,7 +42,7 @@ priv fn command(message: u32, arg: u64) -> u8 needs { win.Os, std.Unsafe } {
     let .Some(page) = win.Page.open() else { return 2 }
     let id = win.now().to_u64()
     if !win.ask(message, id, arg) { return 2 }
-    if message == win.ASK_QUIT || message == win.ASK_RELOAD { return 0 }
+    if message == win.ASK_QUIT || message == win.ASK_RELOAD || message == win.ASK_RECORD { return 0 }
     for _ in 0..1000 {
         if page.get(.Request) == id { return if page.get(.Result) == win.RESULT_SAVED { 0 } else { 1 } }
         win.Api.sleep(20)
@@ -101,22 +103,28 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         page
         wake: win.Api.create_event(0, 0, 0, 0)
         marks_wake: win.Api.create_event(0, 0, 0, 0)
+        tape_wake: win.Api.create_event(0, 0, 0, 0)
+        sound_wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
     if show_library { open_library("") }
-    scope(max_concurrency = 5) {
+    scope(max_concurrency = 6) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
         let save = fork { save_task(s) }
         let marks = fork { marks_task(s) }
+        let tape = fork { tape_task(s) }
         messages(s, hwnd)
+        let _ = roll(s, 2)
         s.control.with { mut c => c.quit = true }
         let _ = win.Api.set_event(s.wake)
+        let _ = win.Api.set_event(s.tape_wake)
         wake_marks(s)
         video.join_ok()
         sound.join_ok()
         save.join_ok()
         marks.join_ok()
+        tape.join_ok()
     }
     let Shared { control, ring, .. } = move s
     let _ = control.into_inner()
@@ -152,11 +160,11 @@ priv fn hotkeys(s: Shared, hwnd: u64, all: Vec<clip.Hotkey>) needs { win.Os, std
 /// Handles requests and the tray until it is time to quit.
 priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let tray = Tray.new(hwnd)
-    tray.show("Vial is starting", true, true)
+    tray.show("Vial is starting", .Ready, true)
     let taskbar = win.Api.register_message(win.wide("TaskbarCreated").view_of()).to_u64()
     let _ = win.Api.set_window_timer(hwnd, 1, 2000, 0)
     let msg = win.zalloc(win.SIZEOF_MSG)
-    let shown = ""
+    let shown = ("", Face.Ready)
     let chimes = Chimes.new()
     let played = Played {}
     hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() }))
@@ -170,7 +178,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
             win.ASK_CLIP => request(s, chimes, .Clip { id: w, seconds: l.to_u32(), at: win.now() })
             win.ASK_SCREENSHOT => request(s, chimes, .Screenshot(w))
             win.ASK_LIBRARY => open_library("")
-            win.ASK_SOUND => chimes.play(s.control.with({ mut c => c.settings.clone() }), l == 1)
+            win.ASK_SOUND => sound(s, chimes, sound_of(l))
+            win.ASK_RECORD => { ask_record(s, chimes, l); shown = tray.follow(s, shown) }
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = load_settings()
@@ -195,7 +204,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 let all = s.control.with { mut c => c.settings.hotkeys.clone() }
                 if w / 4 < all.len() {
                     let h = all[w / 4]
-                    request(s, chimes, if h.seconds == 0 { .Screenshot(0) } else { .Clip { id: 0, seconds: h.seconds, at: win.now() } })
+                    if h.record { ask_record(s, chimes, 0); shown = tray.follow(s, shown) }
+                    else { request(s, chimes, if h.seconds == 0 { .Screenshot(0) } else { .Clip { id: 0, seconds: h.seconds, at: win.now() } }) }
                 }
             }
             win.FROM_TRAY => {
@@ -203,11 +213,14 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 // Left click or double click; right click.
                 if what == CLICK { open_library("") }
                 if what == RIGHT_CLICK {
-                    match tray.menu(s.control.with({ mut c => c.settings.clone() })) {
+                    let recording = s.page.get(.Recording) != 0
+                    match tray.menu(s.control.with({ mut c => c.settings.clone() }), recording) {
                         .Library => open_library("")
                         .Update => open_library("--update")
                         .Clip(seconds) => request(s, chimes, .Clip { id: 0, seconds, at: win.now() })
                         .Screenshot => request(s, chimes, .Screenshot(0))
+                        // What the menu said, also when it was open for long.
+                        .Record => { ask_record(s, chimes, if recording { 2 } else { 1 }); shown = tray.follow(s, shown) }
                         .Folder => { let dir = folder(s); let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(dir, "") }
                         .Quit => {
                             // WM_CLOSE: quitting means all of Vial, so its window goes too.
@@ -219,13 +232,11 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     }
                 }
             }
-            win.FROM_SHELL => if w == taskbar { tray.show(shown, true, true) }
+            win.FROM_SHELL => if w == taskbar { tray.show(shown.0, shown.1, true) }
             _ => {
                 if kind == 0x113 && w == KEYS_TIMER { hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() })) }
                 else if kind == 0x113 {
-                    let failed = s.page.get(.State) == win.STATE_FAILED
-                    let tip = if failed { "Vial: ${s.page.text(.Error)}" } else { "Vial is recording ${s.page.text(.Source)}" }
-                    if tip != shown { tray.show(tip, !failed, false); shown = tip }
+                    shown = tray.follow(s, shown)
                     if played.over(s) { open_library("--raise") }
                 }
                 let _ = win.Api.translate_message(msg)
@@ -234,6 +245,16 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
         }
     }
     tray.remove()
+}
+
+/// Shows how things are, if that is not what `shown` says.
+priv fn Tray.follow(t: Tray, s: Shared, shown: (str, Face)) -> (str, Face) needs { win.Os, std.Unsafe } {
+    let source = s.page.text(.Source)
+    let now = if s.page.get(.State) == win.STATE_FAILED { ("Vial: ${s.page.text(.Error)}", Face.Failed) }
+        else if s.page.get(.Recording) != 0 { ("Vial is recording ${source}", Face.Recording) }
+        else { ("Vial is ready to clip ${source}", Face.Ready) }
+    if now != shown { t.show(now.0, now.1, false) }
+    now
 }
 
 /// The game that was last recorded, and how many clips there were when it started.
@@ -251,10 +272,38 @@ priv fn Played.over(mut p: Played, s: Shared) -> bool needs { win.Os, std.Unsafe
     show
 }
 
+/// Starts a recording (1), stops it (2), or whichever changes something (0), as of now. True when it
+/// was started, and nothing when there was nothing to do.
+priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } {
+    let now = win.now()
+    let done = s.control.with { mut c =>
+        let n = c.reels.len()
+        let running = n > 0 && c.reels[n - 1].to.is_none()
+        let wanted = match what { 1 => true, 2 => false, _ => !running }
+        if wanted == running { Option<bool>.None } else {
+            if wanted { c.reels.push(Reel { from: now }) } else { c.reels[n - 1] = Reel { from: c.reels[n - 1].from, to: .Some(now) } }
+            s.page.set(.Recording, if wanted { now.to_u64() } else { 0 })
+            .Some(wanted)
+        }
+    }
+    if done.is_some() { let _ = win.Api.set_event(s.tape_wake) }
+    done
+}
+
+/// Answers with a sound. The tape task does the rest.
+priv fn ask_record(s: Shared, chimes: Chimes, what: u64) needs { win.Os, std.Unsafe } {
+    if roll(s, what) is .Some(on) { sound(s, chimes, if on { .Start } else { .Stop }) }
+}
+
+/// Makes a sound. The sound task hears of it first, to keep it out of clips.
+priv fn sound(s: Shared, chimes: Chimes, which: Sound) needs { win.Os, std.Unsafe } {
+    let _ = win.Api.set_event(s.sound_wake)
+    chimes.play(s.control.with({ mut c => c.settings.clone() }), which)
+}
+
 /// Answers with a sound, then leaves the work to the save task.
 priv fn request(s: Shared, chimes: Chimes, r: Request) needs { win.Os, std.Unsafe } {
-    let settings = s.control.with { mut c => c.settings.clone() }
-    chimes.play(settings, r is .Screenshot(_))
+    sound(s, chimes, if r is .Screenshot(_) { .Screenshot } else { .Clip })
     if r is .Clip { seconds, at, .. } { s.ring.with { mut g => g.keep(at - seconds.to_i64() * clip.SECOND) } }
     s.control.with { mut c => c.requests.push(r) }
     let _ = win.Api.set_event(s.wake)

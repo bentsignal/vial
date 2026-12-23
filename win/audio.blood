@@ -231,7 +231,18 @@ pub struct Echo {
     next: i64 = -1
     quiet: u64 = 0
     place: Place = .Silent
+    search: Search = Search {}
+    /// Where the sound was until Windows left a piece of it out. It mostly still is, and what is left
+    /// of it can be too faint to find.
+    guess: i64 = NOWHERE
 }
+
+/// The search for a sound's place, some lags at a time. Windows keeps next to nothing of what Vial plays:
+/// what is not fetched within a few hundredths of a second is gone, and would stay in the clip.
+priv struct Search { on: bool = false, ours: Vec<f32> = [], all: Vec<f32> = [], power: f32 = 0.0, best: f32 = 0.0, place: u64 = 0, lag: u64 = 0 }
+
+/// How many lags are tried between looks at what Windows has.
+priv const STEP: u64 = 600
 
 @derive(Copy, Eq) priv enum Place { Silent, Sought, Known { lag: i64 }, Lost }
 
@@ -249,7 +260,10 @@ pub fn Echo.drain(mut e: Echo, l: Listener, mut mix: Mix) needs { Os, std.Unsafe
         e.hear(p.at, p.frames, heard, mut mix)
     }
     if e.place == .Sought && e.sound.len() >= COMPARED * 2 {
-        if mix.place_of(e.at, e.sound) is .Some(lag) {
+        if !e.search.on { if mix.search(e.at, e.sound) is .Some(s) { e.search = s } }
+        if e.search.step(STEP) is .Some(found) {
+            let lag = if found == NOWHERE { e.guess } else { found }
+            e.search = Search {}
             e.place = if lag == NOWHERE { .Lost } else { .Known(lag) }
             if lag != NOWHERE { mix.take_out(e.at + lag, e.sound) }
             e.sound.clear()
@@ -257,12 +271,22 @@ pub fn Echo.drain(mut e: Echo, l: Listener, mut mix: Mix) needs { Os, std.Unsafe
     }
 }
 
+/// Whether the next pieces are wanted sooner than usual: Vial is heard now.
+pub fn Echo.busy(e: Echo) -> bool { e.place != .Silent }
+
 priv fn Echo.hear(mut e: Echo, time: i64, frames: u64, heard: Vec<f32>, mut mix: Mix) {
     let loud = heard.any({ x => x > 0.00001 || x < -0.00001 })
     // Time only jumps where one sound stops or another starts.
     let jumped = time - e.next > 8 || time - e.next < -8
     let at = if jumped { time } else { e.next }
-    if jumped || e.quiet > COMPARED { e.place = .Silent; e.sound.clear() }
+    // Only a piece is missing: the same sound goes on after it.
+    let missing = jumped && time > e.next && time - e.next < RATE / 4
+    if e.quiet > COMPARED || jumped && !(missing && e.place == .Sought) {
+        e.guess = if missing { if e.place is .Known(lag) { lag } else { e.guess } } else { NOWHERE }
+        e.place = .Silent
+        e.sound.clear()
+        e.search = Search {}
+    }
     e.next = at + frames.to_i64()
     e.quiet = if loud { 0 } else { e.quiet + frames }
     if e.place == .Silent {
@@ -272,7 +296,11 @@ priv fn Echo.hear(mut e: Echo, time: i64, frames: u64, heard: Vec<f32>, mut mix:
     }
     match e.place {
         .Known(lag) => if loud { mix.take_out(at + lag, heard) }
-        .Sought => { for x in heard { e.sound.push(x) }; while e.sound.len() < (e.next - e.at).to_u64() * 2 { e.sound.push(0.0) } }
+        .Sought => {
+            while e.sound.len() < (at - e.at).to_u64() * 2 { e.sound.push(0.0) }
+            for x in heard { e.sound.push(x) }
+            while e.sound.len() < (e.next - e.at).to_u64() * 2 { e.sound.push(0.0) }
+        }
         _ => {}
     }
 }
@@ -287,28 +315,34 @@ priv fn Mix.take_out(mut m: Mix, at: i64, sound: [f32]) {
     }
 }
 
-/// How far from `at` the start of `sound` is in the mix, `NOWHERE` when it is not, or nothing when
-/// the mix does not reach far enough yet.
-priv fn Mix.place_of(m: Mix, at: i64, sound: [f32]) -> Option<i64> {
+/// Starts looking for the start of `sound` around `at`, unless the mix does not reach far enough yet.
+priv fn Mix.search(m: Mix, at: i64, sound: [f32]) -> Option<Search> {
     let from = at - REACH.to_i64() - m.start
-    if from < 0 { return .Some(NOWHERE) }
+    // Encoded already.
+    if from < 0 { return .Some(Search { on: true }) }
     let first = from.to_u64()
     if m.samples.len() < (first + REACH * 2 + COMPARED) * 2 { return .None }
-    let ours = edges(sound[0..COMPARED * 2])
-    let all = edges(m.samples[first * 2..(first + REACH * 2 + COMPARED) * 2])
-    let power: f32 = 0.0
-    for x in ours { power += x * x }
-    if power <= 0.0 { return .Some(NOWHERE) }
-    let best: f32 = 0.0
-    let place: u64 = 0
-    for lag in 0..REACH * 2 {
+    let s = Search { on: true, ours: edges(sound[0..COMPARED * 2]), all: edges(m.samples[first * 2..(first + REACH * 2 + COMPARED) * 2]) }
+    for x in s.ours { s.power += x * x }
+    .Some(s)
+}
+
+/// Tries some more places. Once all are tried, says how far from where it was looked for the sound is,
+/// or `NOWHERE`.
+priv fn Search.step(mut s: Search, lags: u64) -> Option<i64> {
+    if !s.on { return .None }
+    if s.power <= 0.0 { return .Some(NOWHERE) }
+    let end = std.num.min(s.lag + lags, REACH * 2)
+    for lag in s.lag..end {
         let sum: f32 = 0.0
-        for i in 0..ours.len() { sum += ours[i] * all[lag + i] }
-        if sum > best { best = sum; place = lag }
+        for i in 0..s.ours.len() { sum += s.ours[i] * s.all[lag + i] }
+        if sum > s.best { s.best = sum; s.place = lag }
     }
+    s.lag = end
+    if end < REACH * 2 { return .None }
     // Found, it has exactly the strength it was played with; other sound blurs that a little.
-    let strength = best / power
-    .Some(if strength > 0.6 && strength < 1.6 { place.to_i64() - REACH.to_i64() } else { NOWHERE })
+    let strength = s.best / s.power
+    .Some(if strength > 0.6 && strength < 1.6 { s.place.to_i64() - REACH.to_i64() } else { NOWHERE })
 }
 
 /// Left and right together, with the low notes turned down: games are loudest there.
@@ -464,7 +498,13 @@ test "a sound of Vial's own is found among others and taken out" {
     for i in 0..sound.len() { mix.samples[(4000 + 700) * 2 + i] += sound[i] }
     let e = Echo { }
     e.hear(5000, COMPARED, sound, mut mix)
-    let .Some(lag) = mix.place_of(e.at, e.sound) else { assert false; return }
+    let .Some(found) = mix.search(e.at, e.sound) else { assert false; return }
+    let search = found
+    let lag = Option<i64>.None
+    let steps: u64 = 0
+    while lag.is_none() { lag = search.step(STEP); steps += 1 }
+    assert steps == REACH * 2 / STEP
+    let .Some(lag) = lag else { return }
     assert lag == 700
     mix.take_out(e.at + lag, e.sound)
     for i in 0..game.len() { assert std.f32.abs(mix.samples[i] - game[i]) < 0.0001 }

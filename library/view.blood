@@ -141,16 +141,23 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
             v.space()
         }
         // Next to a clip there is little room, and the good news can wait.
-        if s.open.is_some() && good { update_button(s, mut v); return }
-        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if good { t.accent } else { t.subtle }) })
+        if s.open.is_some() && good { if r.taping.is_some() { record_button(s, mut v) }; update_button(s, mut v); return }
+        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if r.taping.is_some() { t.accent } else if good { t.muted } else { t.subtle }) })
         v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot })
-        let says = if !r.running { "Not recording" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else { "Recording ${r.text}" }
+        let says = if !r.running { "Vial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
         v.text("status", says, v.style(text_style(14.0, ui.FACE_MEDIUM, t.text)))
-        if !r.running { button(mut v, "start", "Start recording", .Primary, .Start) }
+        if !r.running { button(mut v, "start", "Start Vial", .Primary, .Start) }
         if s.page == .Clips { v.space() }
         update_button(s, mut v)
+        if good && s.page == .Clips || r.taping.is_some() { record_button(s, mut v) }
         if s.page == .Clips { button(mut v, "settings", "Settings", .Secondary, .Go(.Settings)) }
     }
+}
+
+/// Starts a recording. While one is made, shows how long it is and stops it.
+priv fn record_button(s: State, mut v: ui.View<Msg>) {
+    if s.recorder.taping is .Some(n) { button(mut v, "record", "Stop recording, ${clock(n.to_f64())}", .Primary, .Record) }
+    else { button(mut v, "record", "Record", .Secondary, .Record) }
 }
 
 priv fn update_button(s: State, mut v: ui.View<Msg>) {
@@ -183,7 +190,7 @@ priv fn selection(s: State, mut v: ui.View<Msg>) {
 
 /// How to save the first clip.
 priv fn how_to(c: clip.Settings) -> str {
-    for h in c.hotkeys { if h.seconds > 0 && h.key != 0 { return "Press ${h.name()} to save the last ${spelled(h.seconds)}." } }
+    for h in c.hotkeys { if h.seconds > 0 && h.key != 0 && !h.record { return "Press ${h.name()} to save the last ${spelled(h.seconds)}." } }
     "Add a hotkey in Settings, or right-click Vial by the clock."
 }
 
@@ -229,7 +236,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
             v.space()
             if o.from > 0.0 || o.to < o.item.seconds {
                 button(mut v, "whole", "Undo trim", .Secondary, .Whole)
-                button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${tenths(o.to - o.from)} s as a new clip" }, .Primary, .Trim)
+                button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }, .Primary, .Trim)
             }
             if room_w < 900.0 {
                 // The words of a trim need the room.
@@ -375,11 +382,11 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let h = s.settings.hotkeys[k]
     let choosing = s.choosing == .Some(k)
-    let labels: Vec<str> = ["Screenshot"]
-    let values: Vec<u32> = [0]
+    let labels: Vec<str> = ["Record", "Screenshot"]
+    let values: Vec<u32> = [RECORD, 0]
     for n in [10u32, 30, 60, 120, 300, 600] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
     // Longer than Vial holds: it saves all there is.
-    let does = std.num.min(h.seconds, s.settings.seconds)
+    let does = if h.record { RECORD } else { std.num.min(h.seconds, s.settings.seconds) }
     if !values.any({ n => n == does }) { labels.push(short(does)); values.push(does) }
     v.row_ix(k, ui.Box { align: .Center, h: .Fixed(48.0), gap: 10.0, pad: ROW }) { mut v =>
         let keys = v.style(ui.Style {
@@ -528,10 +535,10 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             ui.kit.switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound), .Dark)
             ui.kit.switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone), .Dark)
             if c.microphone { microphones(s, mut v) }
-            sound_row(mut v, "clip", "Sound when a clip is saved", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
-            sound_row(mut v, "screenshot", "Sound when a screenshot is taken", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
+            sound_row(mut v, "clip", "Sound for clips and recordings", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
+            sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }
-        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, and for a screenshot. They work whatever window is in front.") { mut v =>
+        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, and to record, which is red while Vial records. They work whatever window is in front.") { mut v =>
             deck_row(mut v)
         }
         section(mut v, "files", "Files", "") { mut v =>
@@ -547,16 +554,18 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
 
 // ---- Words ------------------------------------------------------------------------------------
 
-/// `83.4` to `1:23`.
+/// `83.4` to `1:23`, and `4983.0` to `1:23:03`.
 pub fn clock(seconds: f64) -> str {
     let n = std.num.max(seconds + 0.05, 0.0).to_u64()
-    "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}"
+    if n < 3600 { "${n / 60}:${two(n % 60)}" } else { "${n / 3600}:${two(n / 60 % 60)}:${two(n % 60)}" }
 }
+
+priv fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
 
 priv fn tenths(seconds: f64) -> str { std.text.fmt_f64_fixed(seconds, 1) }
 
 pub fn size_name(bytes: u64) -> str {
-    if bytes < 1_000_000 { "${std.num.max(bytes / 1000, 1)} KB" } else if bytes < 10_000_000 { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000.0, 1)} MB" } else { "${bytes / 1_000_000} MB" }
+    if bytes < 1_000_000 { "${std.num.max(bytes / 1000, 1)} KB" } else if bytes < 10_000_000 { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000.0, 1)} MB" } else if bytes < 1_000_000_000 { "${bytes / 1_000_000} MB" } else { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000_000.0, 1)} GB" }
 }
 
 /// Days since 1970, local time.
@@ -581,8 +590,8 @@ priv fn time_name(ns: i64, zone: i64) -> str {
 }
 
 test "times and sizes read naturally" {
-    assert clock(83.4) == "1:23" && clock(9.98) == "0:10"
-    assert size_name(34_200_000) == "34 MB" && size_name(1_260_000) == "1.3 MB" && size_name(900) == "1 KB"
+    assert clock(83.4) == "1:23" && clock(9.98) == "0:10" && clock(4983.0) == "1:23:03"
+    assert size_name(34_200_000) == "34 MB" && size_name(1_260_000) == "1.3 MB" && size_name(900) == "1 KB" && size_name(6_730_000_000) == "6.7 GB"
     assert time_name(0, 0) == "12:00 AM" && time_name(13 * 3600 * 1_000_000_000, 60) == "1:01 PM"
     assert day_name(19_999, 20_000) == "Yesterday"
 }

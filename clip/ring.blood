@@ -52,7 +52,7 @@ pub struct Format {
 }
 
 /// No clip is waiting, so whatever is older than the window may go.
-priv const NO_HOLD: i64 = 0x7fff_ffff_ffff_ffffi64
+pub const NO_HOLD: i64 = 0x7fff_ffff_ffff_ffffi64
 
 pub struct Ring {
     pub video: Track = Track {}
@@ -64,6 +64,10 @@ pub struct Ring {
     /// nothing after it goes.
     waiting: u64 = 0
     hold: i64 = NO_HOLD
+    /// Where a recording has got to, which goes to the disk behind the frames.
+    pub tape: i64 = NO_HOLD
+    /// Counts how often the buffer started over.
+    pub starts: u64 = 0
 }
 
 /// Keeps everything from `from` on until `written` is called as often as this.
@@ -80,20 +84,21 @@ pub fn Ring.reset(mut r: Ring, move format: Format, window: i64) {
     r.audio = Track { first: r.audio.next() }
     r.format = move format
     r.window = window
+    r.starts += 1
 }
 
 pub fn Ring.push_video(mut r: Ring, at: i64, key: bool, bytes: [u8]) {
     // Nothing decodes before the first keyframe.
     if r.video.blocks.is_empty() && !key { return }
     r.video.push(at, key, bytes)
-    r.video.expire(std.num.min(at - r.window, r.hold))
+    r.video.expire(std.num.min(at - r.window, std.num.min(r.hold, r.tape)))
 }
 
 /// Every AAC frame decodes on its own, so audio blocks are cut each second.
 pub fn Ring.push_audio(mut r: Ring, at: i64, bytes: [u8]) {
     let cut = if r.audio.blocks.back() is .Some(b) { at - b.start >= SECOND } else { true }
     r.audio.push(at, cut, bytes)
-    r.audio.expire(std.num.min(at - r.window, r.hold))
+    r.audio.expire(std.num.min(at - r.window, std.num.min(r.hold, r.tape)))
 }
 
 pub const SECOND: i64 = 10_000_000

@@ -77,7 +77,13 @@ pub fn paint(d: Desk) needs { win.Os, std.Unsafe } {
         if quit { let _ = win.Api.set_event(d.look); return }
         let .Some(path) = next else { let _ = win.Api.wait(d.look, 60_000); continue }
         let _ = win.Api.set_event(d.look)
-        let picture = try { Option<win.Picture>.Some(win.thumbnail(path, 480, 270)?) } catch { win.Error { .. } => .None }
+        let picture = Option<win.Picture>.None
+        // Windows gives up on some when it is busy with others, and makes them the next time.
+        for tries in 0..5u32 {
+            picture = try { .Some(win.thumbnail(path, 480, 270)?) } catch { win.Error { .. } => .None }
+            if picture.is_some() || d.inbox.with({ mut i => i.quit }) { break }
+            win.Api.sleep(150 * (tries + 1))
+        }
         let slot = Option<Done>.Some(.Thumb { path: path.clone(), picture })
         d.inbox.with { mut i =>
             i.busy = [b.clone() for b in i.busy if b != path]
