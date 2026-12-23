@@ -116,6 +116,10 @@ pub shareable extern service Api {
     fn http_receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
     fn http_header(request: u64, info: u32, name: u64, mut out: u32, mut bytes: u32, index: u64) -> i32 = "WinHttpQueryHeaders";
     fn http_read(request: u64, @ptr mut out: [u8], n: u32, mut got: u32) -> i32 = "WinHttpReadData";
+    fn http_option(handle: u64, option: u32, value: u64, bytes: u32) -> i32 = "WinHttpSetOption";
+    fn socket_upgrade(request: u64, context: u64) -> u64 = "WinHttpWebSocketCompleteUpgrade";
+    fn socket_send(socket: u64, kind: u32, @ptr data: [u8], bytes: u32) -> u32 = "WinHttpWebSocketSend";
+    fn socket_receive(socket: u64, @ptr mut out: [u8], bytes: u32, mut got: u32, mut kind: u32) -> u32 = "WinHttpWebSocketReceive";
     fn http_close(handle: u64) -> i32 = "WinHttpCloseHandle";
 
     // COM and WinRT

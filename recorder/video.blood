@@ -42,6 +42,8 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     let (settings, version) = s.control.with { mut c => (c.settings.clone(), c.version) }
     let gpu = win.Gpu.open()?
     defer gpu.close()
+    s.control.with { mut c => c.gpu = .Some(gpu) }
+    defer s.control.with { mut c => c.gpu = .None }
     let screen = win.monitor_rect(win.primary_monitor())
     let (w, h) = settings.size((screen[2] - screen[0]).to_u32(), (screen[3] - screen[1]).to_u32())
     let start = win.now()

@@ -12,6 +12,8 @@ pub struct Control {
     pub target: win.Target
     /// The game's name, or `Desktop`.
     pub source: str = "Desktop"
+    /// The device the recording uses while there is one.
+    pub gpu: Option<win.Gpu> = .None
 }
 
 pub struct Shared {

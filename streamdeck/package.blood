@@ -1,0 +1,10 @@
+/// `streamdeck`: the Stream Deck plugin. The Stream Deck program starts it and talks to it over a
+/// local WebSocket; it passes key presses to the recorder and shows how they went.
+Package {
+    name: "streamdeck"
+    entry: "streamdeck.main"
+    deps: [
+        Dep { name: "win", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["*", "@indirect"] }
+}

@@ -1,1 +1,1 @@
-Workspace { members: ["clip", "win", "recorder", "library"] }
+Workspace { members: ["clip", "win", "recorder", "library", "streamdeck"] }

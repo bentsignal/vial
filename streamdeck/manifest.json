@@ -1,0 +1,105 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "com.bentsignal.vial",
+  "Name": "Vial",
+  "Version": "0.0.0.0",
+  "Author": "bentsignal",
+  "Description": "Clip the last seconds or minutes of your game or desktop, or take a screenshot, with Vial.",
+  "URL": "https://github.com/bentsignal/vial",
+  "Category": "Vial",
+  "CategoryIcon": "images/category",
+  "Icon": "images/plugin",
+  "CodePath": "VialDeck.exe",
+  "SDKVersion": 2,
+  "Software": {
+    "MinimumVersion": "6.5"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Actions": [
+    {
+      "UUID": "com.bentsignal.vial.clip10",
+      "Name": "Clip 10 seconds",
+      "Icon": "images/clip",
+      "Tooltip": "Saves the last 10 seconds of your game or desktop",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "images/clip10",
+          "ShowTitle": true
+        }
+      ]
+    },
+    {
+      "UUID": "com.bentsignal.vial.clip30",
+      "Name": "Clip 30 seconds",
+      "Icon": "images/clip",
+      "Tooltip": "Saves the last 30 seconds of your game or desktop",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "images/clip30",
+          "ShowTitle": true
+        }
+      ]
+    },
+    {
+      "UUID": "com.bentsignal.vial.clip60",
+      "Name": "Clip 1 minute",
+      "Icon": "images/clip",
+      "Tooltip": "Saves the last minute of your game or desktop",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "images/clip60",
+          "ShowTitle": true
+        }
+      ]
+    },
+    {
+      "UUID": "com.bentsignal.vial.clip120",
+      "Name": "Clip 2 minutes",
+      "Icon": "images/clip",
+      "Tooltip": "Saves the last 2 minutes of your game or desktop",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "images/clip120",
+          "ShowTitle": true
+        }
+      ]
+    },
+    {
+      "UUID": "com.bentsignal.vial.screenshot",
+      "Name": "Screenshot",
+      "Icon": "images/shot",
+      "Tooltip": "Takes a screenshot of your game or desktop",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "images/screenshot",
+          "ShowTitle": true
+        }
+      ]
+    }
+  ]
+}

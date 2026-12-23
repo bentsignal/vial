@@ -46,6 +46,12 @@ pub fn Gpu.close(g: Gpu) needs { Os, std.Unsafe } {
     for p in [g.video_context, g.video_device, g.winrt, g.context, g.device] { release(p) }
 }
 
+/// The same device for another task, which closes it too.
+pub fn Gpu.share(g: Gpu) -> Gpu needs { Os, std.Unsafe } {
+    for p in [g.video_context, g.video_device, g.winrt, g.context, g.device] { add_ref(p) }
+    g
+}
+
 /// Whether the driver was reset or the card removed.
 pub fn Gpu.lost(g: Gpu) -> bool needs { Os, std.Unsafe } { Call.i0(method(g.device, ID3D11Device_GetDeviceRemovedReason), g.device) < 0 }
 

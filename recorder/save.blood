@@ -140,8 +140,9 @@ priv fn copy_block(t: clip.Track, c: clip.Chunk, mut out: Vec<u8>) -> bool {
 
 /// Takes a picture of what is being recorded, at its own size and without the pointer.
 priv fn save_screenshot(s: Shared) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, win.Error, image.Error, std.sys.IoError } {
-    let target = s.control.with { mut c => c.target }
-    let gpu = win.Gpu.open()?
+    // The recording's own device: drivers keep a little of every device ever opened.
+    let (target, own) = s.control.with { mut c => (c.target, if c.gpu is .Some(g) { Option<win.Gpu>.Some(g.share()) } else { Option<win.Gpu>.None }) }
+    let gpu = if own is .Some(g) { g } else { win.Gpu.open()? }
     defer gpu.close()
     let source = win.Source.open(gpu, target, 60, false)?
     defer source.close()

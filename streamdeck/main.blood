@@ -1,0 +1,132 @@
+/// `VialDeck.exe`: started by the Stream Deck program with
+///
+///     VialDeck.exe -port 28196 -pluginUUID ID -registerEvent registerPlugin -info {...}
+///
+/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, and `...screenshot`.
+namespace streamdeck
+
+/// A message from the Stream Deck; other fields are ignored.
+@derive(std.Json)
+struct Heard { event: str = "", action: str = "", context: str = "" }
+
+@derive(std.Json) struct Hello { event: str, uuid: str }
+@derive(std.Json) struct Show { event: str, context: str }
+
+/// A key press the recorder has not answered yet.
+struct Waiting { id: u64, context: str, until: i64 }
+
+struct Desk { waiting: std.sync.Mutex<Vec<Waiting>>, quit: std.sync.Mutex<bool>, wake: u64, socket: win.Socket }
+
+priv const PREFIX: str = "com.bentsignal.vial."
+priv const NEVER: u64 = 0xffff_ffff_ffff_ffffu64
+priv const SECOND: i64 = 1_000_000_000
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let port = std.num.parse_u64(value_of(args, "-port")) ?? 0
+        let socket = try { win.Socket.open(port.to_u32())? } catch { win.Error { .. } => return 1 }
+        let _ = socket.send(std.json.encode(Hello { event: value_of(args, "-registerEvent"), uuid: value_of(args, "-pluginUUID") }))
+        let d = Desk { waiting: std.sync.Mutex.new([]), quit: std.sync.Mutex.new(false), wake: win.Api.create_event(0, 0, 0, 0), socket }
+        scope(max_concurrency = 1) {
+            let answers = fork { answer(d) }
+            listen(d)
+            d.quit.with { mut q => q = true }
+            let _ = win.Api.set_event(d.wake)
+            answers.join_ok()
+        }
+        let Desk { waiting, quit, .. } = move d
+        let _ = waiting.into_inner()
+        let _ = quit.into_inner()
+        socket.close()
+        0
+    } }
+}
+
+/// What follows `name` on the command line.
+priv fn value_of(args: [str], name: str) -> str {
+    for i in 1..args.len() { if args[i - 1] == name { return args[i].clone() } }
+    ""
+}
+
+priv enum Wanted { Clip { seconds: u32 }, Screenshot, Unknown }
+
+/// What a key asks for.
+priv fn wanted(action: str) -> Wanted {
+    if !action.starts_with(PREFIX) { return .Unknown }
+    let name = action[PREFIX.len()..]
+    if name == "screenshot" { return .Screenshot }
+    let seconds = if name.starts_with("clip") { std.num.parse_u64(name[4..]) ?? 0 } else { 0 }
+    if seconds > 0 && seconds <= 600 { .Clip(seconds.to_u32()) } else { .Unknown }
+}
+
+/// Passes key presses on until the Stream Deck closes the connection.
+priv fn listen(d: Desk) needs { win.Os, std.Unsafe } {
+    let last: u64 = 0
+    while d.socket.receive() is .Some(text) {
+        let heard = try { std.json.decode<Heard>(text)? } catch { std.json.Bad { .. } => Heard {} }
+        if heard.event != "keyDown" { continue }
+        // Numbers only grow, which `settle` relies on.
+        last = std.num.max(last + 1, win.now().to_u64())
+        // Only `answer` writes to the socket, so a press that got nowhere goes there too, expired.
+        let sent = press(wanted(heard.action), last)
+        let w = Waiting { id: if sent { last } else { NEVER }, context: heard.context.clone(), until: if sent { win.now() + 20 * SECOND } else { 0 } }
+        d.waiting.with { mut all => all.push(w.clone()) }
+        let _ = win.Api.set_event(d.wake)
+    }
+}
+
+/// Shows on the keys how their requests went. Sleeps while there are none.
+priv fn answer(d: Desk) needs { win.Os, std.Unsafe } {
+    loop {
+        let busy = d.waiting.with { mut all => all.len() > 0 }
+        let _ = win.Api.wait(d.wake, if busy { 30 } else { 0xffff_ffff })
+        if d.quit.with({ mut q => q }) { return }
+        settle(d)
+    }
+}
+
+/// Sends the recorder a key press. When it is not running, starts it for the next one.
+priv fn press(what: Wanted, id: u64) -> bool needs { win.Os, std.Unsafe } {
+    let sent = match what {
+        .Clip(seconds) => win.ask(win.ASK_CLIP, id, seconds.to_u64())
+        .Screenshot => win.ask(win.ASK_SCREENSHOT, id, 0)
+        .Unknown => return false
+    }
+    if !sent { win.open_path("${win.known_folder(win.FOLDER_LOCAL)}\\Vial\\current\\Vial.exe", "--background") }
+    sent
+}
+
+/// Shows a tick or a warning on every key the recorder has answered.
+priv fn settle(d: Desk) needs { win.Os, std.Unsafe } {
+    let answered: u64 = 0
+    let good = false
+    if win.Page.open() is .Some(page) {
+        answered = page.get(.Request)
+        good = page.get(.Result) == win.RESULT_SAVED
+        page.close()
+    }
+    let now = win.now()
+    // The recorder answers in order, so a later answer means the earlier ones are finished too.
+    let done = d.waiting.with { mut all =>
+        let done: Vec<Waiting> = []
+        let left: Vec<Waiting> = []
+        for w in all { if answered >= w.id || now > w.until { done.push(w.clone()) } else { left.push(w.clone()) } }
+        all = left
+        done
+    }
+    for w in done { show(d, if answered > w.id || answered == w.id && good { "showOk" } else { "showAlert" }, w.context) }
+}
+
+priv fn show(d: Desk, event: str, context: str) needs { win.Os } { let _ = d.socket.send(std.json.encode(Show { event: event.clone(), context: context.clone() })) }
+
+test "keys say what they want" {
+    assert wanted("com.bentsignal.vial.clip120") is .Clip(120)
+    assert wanted("com.bentsignal.vial.screenshot") is .Screenshot
+    assert wanted("com.bentsignal.vial.other") is .Unknown
+}
+
+test "the command line is read by name" {
+    let args = ["-port", "28196", "-pluginUUID", "abc"]
+    assert value_of(args, "-port") == "28196" && value_of(args, "-info") == ""
+}

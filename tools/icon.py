@@ -1,5 +1,6 @@
 """Draws Vial's icons: python tools/icon.py"""
-from PIL import Image, ImageDraw
+import os
+from PIL import Image, ImageDraw, ImageFont
 S = 1024
 RED, DEEP, GLASS, DARK = (229, 57, 70, 255), (150, 24, 40, 255), (240, 240, 244, 255), (24, 24, 28, 255)
 
@@ -25,6 +26,47 @@ app.save("assets/vial.ico", sizes=[(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 
 app.resize((256, 256), Image.LANCZOS).save("assets/vial.png")
 app.resize((32, 32), Image.LANCZOS).save("assets/tray.png")
 vial(color=(120, 120, 128, 255)).resize((32, 32), Image.LANCZOS).save("assets/tray-error.png")
+
+# The Stream Deck plugin: full-colour keys, and white glyphs for its list of actions.
+DECK = "assets/streamdeck/"
+os.makedirs(DECK, exist_ok=True)
+WHITE = (255, 255, 255, 255)
+
+def both(im, name, size):
+    im.resize((size, size), Image.LANCZOS).save(f"{DECK}{name}.png")
+    im.resize((size * 2, size * 2), Image.LANCZOS).save(f"{DECK}{name}@2x.png")
+
+def words(d, at, text, size, fill):
+    d.text(at, text, font=ImageFont.truetype("segoeuib.ttf", size), fill=fill, anchor="mm")
+
+def key(number, unit):
+    """The vial with how much it saves."""
+    im = Image.new("RGBA", (S, S), DARK)
+    small = vial(bg=False).resize((520, 520), Image.LANCZOS)
+    im.alpha_composite(small, (S // 2 - 260, 40))
+    d = ImageDraw.Draw(im)
+    words(d, (S // 2, 760), f"{number}{unit}", 330, WHITE)
+    return im
+
+def camera(color, bg):
+    im = Image.new("RGBA", (S, S), bg)
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((372, 236, 652, 420), 60, fill=color)
+    d.rounded_rectangle((172, 322, 852, 802), 90, fill=color)
+    hole = bg if bg[3] else (0, 0, 0, 0)
+    d.ellipse((352, 402, 672, 722), fill=hole)
+    d.ellipse((422, 472, 602, 652), fill=RED if bg[3] else color)
+    return im
+
+for name, number, unit in (("clip10", 10, "s"), ("clip30", 30, "s"), ("clip60", 1, "m"), ("clip120", 2, "m")):
+    both(key(number, unit), name, 72)
+both(camera(GLASS, DARK), "screenshot", 72)
+glyph = vial(bg=False, color=WHITE, glass=WHITE)
+glyph = glyph.crop((132, 132, S - 132, S - 132))
+both(glyph, "clip", 20)
+both(glyph, "category", 28)
+both(camera(WHITE, (0, 0, 0, 0)), "shot", 20)
+both(app, "plugin", 256)
 
 def literal(path):
     data = open(path, "rb").read()
