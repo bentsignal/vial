@@ -36,12 +36,17 @@ pub fn thumbnail(path: str, w: u32, h: u32) -> Picture needs { Os, std.Unsafe } 
     Picture { w: real_w, h: real_h, rgba }
 }
 
-/// `path` with two NULs at its end, as the older shell functions want lists of paths.
-priv fn path_list(path: str) -> Vec<u16> { let v = wide(path); v.push(0); v }
+/// Each path with a NUL after it, and one more at the end, as the older shell functions want them.
+priv fn path_list(paths: [str]) -> Vec<u16> {
+    let v: Vec<u16> = []
+    for p in paths { for unit in wide(p) { v.push(unit) } }
+    v.push(0)
+    v
+}
 
-/// Moves a file to the recycle bin.
-pub fn recycle(path: str) -> bool needs { Os, std.Unsafe } {
-    let list = path_list(path)
+/// Moves files to the recycle bin.
+pub fn recycle(paths: [str]) -> bool needs { Os, std.Unsafe } {
+    let list = path_list(paths)
     let from = zalloc(list.len() * 2)
     for i in 0..list.len() { wr16(from, i * 2, list[i]) }
     let op = zalloc(64)
@@ -65,12 +70,12 @@ priv fn shared_memory(bytes: [u8]) -> u64 needs { Os } {
     memory
 }
 
-/// Puts a file on the clipboard, to paste into a chat or a folder. `png` is what a picture's file
-/// holds, for programs that take pictures and not files; empty for a clip.
-pub fn copy_file(path: str, png: [u8]) -> bool needs { Os } {
+/// Puts files on the clipboard, to paste into a chat or a folder. `png` is what a picture's file
+/// holds, for programs that take pictures and not files; empty for anything else.
+pub fn copy_files(paths: [str], png: [u8]) -> bool needs { Os } {
     // DROPFILES: where the paths start, and that they are UTF-16.
     let list: Vec<u8> = [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
-    for unit in path_list(path) { list.push((unit & 0xff).to_u8()); list.push((unit >> 8).to_u8()) }
+    for unit in path_list(paths) { list.push((unit & 0xff).to_u8()); list.push((unit >> 8).to_u8()) }
     if Api.clipboard_open(0) == 0 { return false }
     let _ = Api.clipboard_empty()
     let done = Api.clipboard_set(15, shared_memory(list)) != 0

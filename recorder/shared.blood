@@ -1,7 +1,7 @@
 /// What the recorder's tasks share.
 namespace recorder
 
-@derive(Copy) pub enum Request { Clip { id: u64, seconds: u32, at: i64 }, Screenshot { id: u64 } }
+@derive(Copy) pub enum Request { Clip { id: u64, seconds: u32, at: i64 }, Screenshot { id: u64 }, Sound { screenshot: bool } }
 
 pub struct Control {
     pub settings: clip.Settings

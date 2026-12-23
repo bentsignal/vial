@@ -1,71 +1,95 @@
-"""Draws Vial's icons: python tools/icon.py"""
+"""Cuts Vial's icons from the renders of tools/vial.py: python tools/icon.py"""
 import os
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 S = 1024
-RED, DEEP, GLASS, DARK = (229, 57, 70, 255), (150, 24, 40, 255), (240, 240, 244, 255), (24, 24, 28, 255)
+WHITE = (255, 255, 255, 255)
+SCENE, CUTOUT, LENS = (Image.open(f"assets/render/{n}.png").convert("RGBA") for n in ("scene", "cutout", "lens"))
 
-def vial(level=0.55, bg=True, color=RED, glass=GLASS):
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    if bg: d.rounded_rectangle((32, 32, S - 32, S - 32), 220, fill=DARK)
-    # a test tube, tilted by rotating the layer
-    t = Image.new("RGBA", (S, S), (0, 0, 0, 0)); q = ImageDraw.Draw(t)
-    l, r, top, bot, w = 372, 652, 190, 850, 44
-    q.rounded_rectangle((l, top, r, bot), 140, fill=glass)
-    q.rounded_rectangle((l + w, top - 80, r - w, bot - w), 100, fill=DARK if bg else (0, 0, 0, 0))
-    y = int(bot - w - (bot - top - w) * level)
-    m = Image.new("L", (S, S), 0); ImageDraw.Draw(m).rounded_rectangle((l + w, top - 80, r - w, bot - w), 100, fill=255)
-    liquid = Image.new("RGBA", (S, S), (0, 0, 0, 0)); ImageDraw.Draw(liquid).rectangle((0, y, S, S), fill=color)
-    t.paste(liquid, (0, 0), Image.composite(m, Image.new("L", (S, S), 0), liquid.split()[3]))
-    q.rounded_rectangle((l - 40, top - 30, r + 40, top + 40), 35, fill=glass)
-    im.alpha_composite(t.rotate(-24, resample=Image.BICUBIC, center=(S / 2, S / 2 + 10)))
+def rounded(im, radius=0.2):
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, S - 1, S - 1), int(S * radius), fill=255)
+    im = im.resize((S, S), Image.LANCZOS)
+    im.putalpha(mask)
     return im
 
-app = vial()
-app.save("assets/vial.ico", sizes=[(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
-app.resize((256, 256), Image.LANCZOS).save("assets/vial.png")
-app.resize((32, 32), Image.LANCZOS).save("assets/tray.png")
-vial(color=(120, 120, 128, 255)).resize((32, 32), Image.LANCZOS).save("assets/tray-error.png")
+def lit(im, bright, colour=1.0):
+    """Small pictures need more light than large ones to look the same."""
+    alpha = im.getchannel("A")
+    im = ImageEnhance.Color(ImageEnhance.Brightness(im.convert("RGB")).enhance(bright)).enhance(colour)
+    im.putalpha(alpha)
+    return im
+
+def alone():
+    """Just the vial, filling a square."""
+    l, t, r, b = CUTOUT.getchannel("A").point(lambda a: 255 if a > 40 else 0).getbbox()
+    side = max(b - t, r - l)
+    x, y = (l + r - side) // 2, (t + b - side) // 2
+    return CUTOUT.crop((x, y, x + side, y + side))
+
+# The brighter vial in front of the same black.
+BRIGHT = Image.new("RGBA", CUTOUT.size, (0, 0, 0, 255))
+BRIGHT.alpha_composite(CUTOUT)
+
+app = rounded(SCENE.crop((97, 108, 927, 938)))
+
+def icon(size):
+    if size > 64:
+        return lit(app, 1.0 + 24 / size).resize((size, size), Image.LANCZOS)
+    if size >= 48:
+        return lit(rounded(BRIGHT.crop((102, 116, 922, 936))), 1.2).resize((size, size), Image.LANCZOS)
+    im = lit(alone(), 1.2 + 14 / size).resize((size, size), Image.LANCZOS)
+    return im.filter(ImageFilter.UnsharpMask(0.6, 60, 0))
+
+sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+icon(256).save("assets/vial.ico", sizes=[(n, n) for n in sizes], append_images=[icon(n) for n in sizes[:-1]])
+icon(256).save("assets/vial.png")
+icon(32).save("assets/tray.png")
+lit(icon(32), 1.2, 0.0).save("assets/tray-error.png")
 
 # The Stream Deck plugin: full-colour keys, and white glyphs for its list of actions.
 DECK = "assets/streamdeck/"
 os.makedirs(DECK, exist_ok=True)
-WHITE = (255, 255, 255, 255)
 
 def both(im, name, size):
     im.resize((size, size), Image.LANCZOS).save(f"{DECK}{name}.png")
     im.resize((size * 2, size * 2), Image.LANCZOS).save(f"{DECK}{name}@2x.png")
 
-def words(d, at, text, size, fill):
-    d.text(at, text, font=ImageFont.truetype("segoeuib.ttf", size), fill=fill, anchor="mm")
-
-def key(number, unit):
+def key(text):
     """The vial with how much it saves."""
-    im = Image.new("RGBA", (S, S), DARK)
-    small = vial(bg=False).resize((520, 520), Image.LANCZOS)
-    im.alpha_composite(small, (S // 2 - 260, 40))
-    d = ImageDraw.Draw(im)
-    words(d, (S // 2, 760), f"{number}{unit}", 330, WHITE)
+    im = lit(BRIGHT.crop((247, 120, 777, 650)), 1.5).resize((S, S), Image.LANCZOS)
+    at, font = (S // 2, 735), ImageFont.truetype("segoeuib.ttf", 400)
+    shade = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(shade).text(at, text, font=font, fill=(0, 0, 0, 255), anchor="mm", stroke_width=36)
+    im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(34)))
+    ImageDraw.Draw(im).text(at, text, font=font, fill=WHITE, anchor="mm")
     return im
 
-def camera(color, bg):
-    im = Image.new("RGBA", (S, S), bg)
+for name, text in (("clip10", "10s"), ("clip30", "30s"), ("clip60", "1m"), ("clip120", "2m")):
+    both(key(text), name, 72)
+both(lit(LENS.crop((52, 90, 932, 970)), 1.9), "screenshot", 72)
+
+def glyph():
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle((372, 236, 652, 420), 60, fill=color)
-    d.rounded_rectangle((172, 322, 852, 802), 90, fill=color)
-    hole = bg if bg[3] else (0, 0, 0, 0)
-    d.ellipse((352, 402, 672, 722), fill=hole)
-    d.ellipse((422, 472, 602, 652), fill=RED if bg[3] else color)
+    d.rounded_rectangle((300, 40, 724, 210), 50, fill=WHITE)
+    d.rectangle((390, 200, 634, 330), fill=WHITE)
+    d.rounded_rectangle((190, 290, 834, 984), 150, fill=WHITE)
+    d.rounded_rectangle((270, 370, 754, 904), 80, fill=(0, 0, 0, 0))
+    d.rounded_rectangle((320, 560, 704, 854), 50, fill=WHITE)
     return im
 
-for name, number, unit in (("clip10", 10, "s"), ("clip30", 30, "s"), ("clip60", 1, "m"), ("clip120", 2, "m")):
-    both(key(number, unit), name, 72)
-both(camera(GLASS, DARK), "screenshot", 72)
-glyph = vial(bg=False, color=WHITE, glass=WHITE)
-glyph = glyph.crop((132, 132, S - 132, S - 132))
-both(glyph, "clip", 20)
-both(glyph, "category", 28)
-both(camera(WHITE, (0, 0, 0, 0)), "shot", 20)
+def camera():
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((372, 236, 652, 420), 60, fill=WHITE)
+    d.rounded_rectangle((172, 322, 852, 802), 90, fill=WHITE)
+    d.ellipse((352, 402, 672, 722), fill=(0, 0, 0, 0))
+    d.ellipse((422, 472, 602, 652), fill=WHITE)
+    return im
+
+both(glyph(), "clip", 20)
+both(glyph(), "category", 28)
+both(camera(), "shot", 20)
 both(app, "plugin", 256)
 
 def literal(path):

@@ -19,6 +19,12 @@ pub struct Settings {
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Vial`.
     pub folder: str = ""
+    /// The sounds when something is saved, and how loud they are, in percent.
+    pub clip_sound: bool = true
+    pub clip_volume: u32 = 50
+    pub screenshot_sound: bool = true
+    pub screenshot_volume: u32 = 75
+    /// Up to 0.1.2, one switch for both sounds. `read` carries it over.
     pub chime: bool = true
     pub autostart: bool = true
 }
@@ -30,6 +36,9 @@ pub fn Settings.read(text: str) -> Settings {
     s.fps = std.num.clamp(s.fps, 15, 120)
     s.mbps = std.num.clamp(s.mbps, 2, 150)
     if s.height > 0 { s.height = std.num.clamp(s.height, 360, 2160) }
+    s.clip_volume = std.num.min(s.clip_volume, 100)
+    s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
+    if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     move s
 }
 
@@ -46,9 +55,17 @@ pub fn Settings.megabytes(s: Settings, seconds: u32) -> u64 { (s.mbps.to_u64() *
 
 test "settings keep defaults for missing fields and refuse silly ones" {
     let s = Settings.read("{\"seconds\":60,\"fps\":1000}")
-    assert s.seconds == 60 && s.fps == 120 && s.mbps == 20 && s.chime
+    assert s.seconds == 60 && s.fps == 120 && s.mbps == 20 && s.clip_sound && s.screenshot_sound
     assert Settings.read("not json") == Settings {}
     assert Settings.read(std.json.encode(s)) == s
+}
+
+test "sounds that were off stay off" {
+    let s = Settings.read("{\"chime\":false,\"clip_volume\":900}")
+    assert !s.clip_sound && !s.screenshot_sound && s.clip_volume == 100
+    s.clip_sound = true
+    let again = Settings.read(std.json.encode(s))
+    assert again.clip_sound && !again.screenshot_sound
 }
 
 test "sizes keep the display's shape" {

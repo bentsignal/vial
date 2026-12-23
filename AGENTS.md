@@ -14,7 +14,8 @@ plugin can be older than the app, so keep the message numbers and the page's lay
 - `blood check --all-errors`, `blood test clip` (also `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.
   Without the second step the program has a console and no icon.
-- Icons come from `python tools/icon.py`.
+- Icons: `tools/vial.py` renders `assets/render/*.png` in Blender (`scene`, `cutout`, `lens`, at 1024), then
+  `python tools/icon.py` cuts every icon from them. Sounds: `python tools/sound.py`, which names its CC0 sources.
 - Built with Blood 0.0.19. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
 
 ## Releases

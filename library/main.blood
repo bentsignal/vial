@@ -53,21 +53,25 @@ priv fn window(d: Desk, update: bool) -> u8 needs { win.Os, Wheel, win.Notify, s
     s.waiting = 1
     s.now = win.now()
     if update { s.update_now(d) } else { d.add(.Check { asked: false }) }
+    // The clip under the pointer when the window was last drawn.
+    let pointed = Option<u64>.None
     while !s.quitting {
         r.set_idle_wait_ms(s.patience())
-        let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => draw(s, mut v) }, { mut s, move msg, mut _cmds => s.messages.push(msg) })
+        let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => pointed = draw(s, mut v) }, { mut s, move msg, mut _cmds => s.messages.push(msg) })
         if !on { break }
         if s.host == 0 {
             s.host = r.window_handle(ui.app.MAIN)
             let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
             win.set_window_icon(hwnd)
             s.window = hwnd
-            quicken_wheel(hwnd)
+            watch_mouse(hwnd)
         }
         for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }
+        if right_click(s.window) is .Some(at) { s.open_menu(pointed, at.0, at.1) }
         s.tick(d)
         if s.dirty { r.invalidate(ui.app.MAIN); s.dirty = false }
     }
+    s.settle_now()
     s.close_clip()
     0
 }

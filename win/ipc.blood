@@ -10,6 +10,8 @@ pub const ASK_SCREENSHOT: u32 = 0x8002
 pub const ASK_RELOAD: u32 = 0x8003
 pub const ASK_QUIT: u32 = 0x8004
 pub const ASK_LIBRARY: u32 = 0x8005
+/// Plays the sound of a clip (`l` is 0) or a screenshot (1), to hear how loud it is.
+pub const ASK_SOUND: u32 = 0x8006
 /// The tray icon's own messages, passed on by the window procedure.
 pub const FROM_TRAY: u32 = 0x8010
 pub const FROM_SHELL: u32 = 0x8011

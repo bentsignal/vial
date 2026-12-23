@@ -16,7 +16,7 @@ pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api }
     // The shell sends the icon's clicks straight here, past the message loop. Requests arrive here
     // only while the menu is up, which has a loop of its own. Both close the menu and go in line.
     let click = msg == win.FROM_TRAY && (l & 0xffff == CLICK || l & 0xffff == RIGHT_CLICK)
-    if click || msg >= win.ASK_CLIP && msg <= win.ASK_LIBRARY {
+    if click || msg >= win.ASK_CLIP && msg <= win.ASK_SOUND {
         let _ = win.Api.end_menu()
         let _ = win.Api.post_message(hwnd, msg, w, l)
         return 0

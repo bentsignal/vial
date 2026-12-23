@@ -5,16 +5,20 @@ pub struct SaveError { pub why: str }
 
 pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
-    let ding = chime()
+    // Never freed: Windows plays from this memory.
+    let shutter = in_memory(SHUTTER)
+    let drop = in_memory(DROP)
     while !quitting(s) {
         let _ = win.Api.wait(s.wake, 1000)
-        let (work, chimes) = s.control.with { mut c => (std.mem.take(mut c.requests), c.settings.chime) }
+        let (work, c) = s.control.with { mut c => (std.mem.take(mut c.requests), c.settings.clone()) }
         for r in work {
-            let id = match r { .Clip { id, .. } => id, .Screenshot(id) => id }
+            let screenshot = match r { .Clip { .. } => false, .Screenshot(_) => true, .Sound(screenshot) => screenshot }
+            let (sound, wav, on, volume) = if screenshot { (shutter, SHUTTER[..], c.screenshot_sound, c.screenshot_volume) } else { (drop, DROP[..], c.clip_sound, c.clip_volume) }
+            let id = match r { .Clip { id, .. } => id, .Screenshot(id) => id, .Sound(_) => { if on { play(sound, wav, volume) }; continue } }
             let saved = try {
                 match r {
                     .Clip { seconds, at, .. } => save_clip(s, seconds, at)?
-                    .Screenshot(_) => save_screenshot(s)?
+                    _ => save_screenshot(s)?
                 }
             } catch {
                 SaveError { why } => { s.page.set_text(.Error, why); "" }
@@ -29,10 +33,28 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             // The result goes first: whoever waits looks at the request number.
             s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
             s.page.set(.Request, id)
-            // SND_ASYNC | SND_NODEFAULT | SND_MEMORY
-            if chimes && saved.len() > 0 { let _ = win.Api.play_sound(ding, 0, 7) }
+            if on && saved.len() > 0 { play(sound, wav, volume) }
         }
     }
+}
+
+/// Plays `wav` from `memory`, its copy, at `volume` percent.
+priv fn play(memory: u64, wav: [u8], volume: u32) needs { win.Os, std.Unsafe } {
+    // Windows may still be playing from this memory.
+    let _ = win.Api.play_sound(0, 0, 0)
+    if volume == 0 { return }
+    // Ears hear steps of the square as even.
+    let gain = (volume * volume).to_i32()
+    // The samples, 16 bits each, follow a header of 44 bytes.
+    let at: u64 = 44
+    while at + 1 < wav.len() {
+        let raw = wav[at].to_i32() | wav[at + 1].to_i32() << 8
+        let sample = if raw >= 0x8000 { raw - 0x10000 } else { raw }
+        win.wr16(memory, at, (sample * gain / 10_000 & 0xffff).to_u16())
+        at += 2
+    }
+    // SND_ASYNC | SND_NODEFAULT | SND_MEMORY
+    let _ = win.Api.play_sound(memory, 0, 7)
 }
 
 /// Where clips go.
@@ -161,29 +183,7 @@ priv fn save_screenshot(s: Shared) -> str needs { win.Os, std.Unsafe, std.sys.Fs
     fail SaveError { why: "The screen gave no picture" }
 }
 
-/// Two short rising notes as a WAV file in memory that is never freed: Windows plays from it.
-priv fn chime() -> u64 needs { win.Os } {
-    let wav: Vec<u8> = []
-    let count: u64 = 22_050 * 24 / 100
-    wav.push_str("RIFF")
-    wav.push_u32_le((36 + count * 2).to_u32())
-    wav.push_str("WAVEfmt ")
-    wav.push_u32_le(16)
-    wav.push_u16_le(1)
-    wav.push_u16_le(1)
-    wav.push_u32_le(22_050)
-    wav.push_u32_le(44_100)
-    wav.push_u16_le(2)
-    wav.push_u16_le(16)
-    wav.push_str("data")
-    wav.push_u32_le((count * 2).to_u32())
-    for i in 0..count {
-        let second = i >= count / 3
-        let t = if second { i - count / 3 } else { i }.to_f64() / 22_050.0
-        let loud = 5000.0 * std.f64.exp(0.0 - t * 22.0) * std.num.min(1.0, t * 400.0)
-        let v = loud * std.f64.sin(t * 6.283185307 * if second { 1318.5 } else { 987.8 })
-        wav.push_u16_le((v.to_i32() & 0xffff).to_u16())
-    }
+priv fn in_memory(wav: [u8]) -> u64 needs { win.Os } {
     let p = win.zalloc(wav.len())
     let _ = win.Api.copy_in(p, wav, wav.len())
     p

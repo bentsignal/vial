@@ -121,6 +121,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
             win.ASK_CLIP => request(s, .Clip { id: w, seconds: l.to_u32(), at: win.now() })
             win.ASK_SCREENSHOT => request(s, .Screenshot(w))
             win.ASK_LIBRARY => open_library("")
+            win.ASK_SOUND => request(s, .Sound { screenshot: l == 1 })
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = load_settings()
