@@ -1,0 +1,8 @@
+/// `room`: the picture on vial.bentsignal.com, drawn with WebGL2. Built as WebAssembly.
+Package {
+    name: "room"
+    ffi: Ffi {
+        symbols: ["*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

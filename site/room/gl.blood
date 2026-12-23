@@ -1,0 +1,125 @@
+namespace room
+//! What the browser does for the room. `site/main.js` hands these over: WebGL2, with numbers for its objects.
+
+extern service Gl {
+    fn canvas_size(w: i32, h: i32) -> () = "canvas_size";
+
+    /// Compiled and linked; the room's numbers are bound to it.
+    fn program(vertex: [u8], fragment: [u8]) -> i32 = "program";
+    fn use_program(program: i32) -> () = "use_program";
+    /// The texture called `name` in the program in use is the one in `unit`.
+    fn sampler(name: [u8], unit: i32) -> () = "sampler";
+    /// The numbers every program sees: `ROOM` in light.blood.
+    fn numbers(all: [f32]) -> () = "numbers";
+    /// Every shape there is: position and normal of each corner, and three corners to a triangle.
+    fn shapes(corners: [f32], triangles: [u32]) -> () = "shapes";
+    fn attribute(slot: i32, x: f32, y: f32, z: f32, w: f32) -> () = "gl_vertexAttrib4f";
+    fn draw(first: i32, count: i32) -> () = "draw";
+    /// One triangle over the whole picture.
+    fn fill() -> () = "fill";
+
+    fn texture() -> i32 = "texture";
+    fn bind(unit: i32, kind: i32, texture: i32) -> () = "bind";
+    fn image(target: i32, level: i32, inner: i32, w: i32, h: i32, format: i32, of: i32, data: [u8]) -> () = "image";
+    fn parameter(kind: i32, name: i32, value: i32) -> () = "gl_texParameteri";
+    fn smaller(kind: i32) -> () = "gl_generateMipmap";
+
+    fn frame() -> i32 = "frame_buffer";
+    fn draw_into(frame: i32) -> () = "draw_into";
+    fn attach(target: i32, texture: i32, level: i32) -> () = "attach";
+    fn buffer() -> i32 = "render_buffer";
+    fn attach_buffer(slot: i32, buffer: i32, inner: i32, samples: i32, w: i32, h: i32) -> () = "attach_buffer";
+    /// Copies the colours of one frame to another of the same size.
+    fn copy(from: i32, to: i32, w: i32, h: i32) -> () = "copy";
+
+    fn viewport(x: i32, y: i32, w: i32, h: i32) -> () = "gl_viewport";
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) -> () = "gl_clearColor";
+    fn clear(what: i32) -> () = "gl_clear";
+    fn enable(what: i32) -> () = "gl_enable";
+    fn disable(what: i32) -> () = "gl_disable";
+    fn depth_mask(on: i32) -> () = "gl_depthMask";
+    fn blend(from: i32, to: i32, from_alpha: i32, to_alpha: i32) -> () = "gl_blendFuncSeparate";
+}
+
+const TEXTURE_2D: i32 = 0x0DE1
+const CUBE: i32 = 0x8513
+const CUBE_FACE: i32 = 0x8515
+const RGBA: i32 = 0x1908
+const RGBA8: i32 = 0x8058
+const RGBA16F: i32 = 0x881A
+const RG: i32 = 0x8227
+const RG16F: i32 = 0x822F
+const BYTES: i32 = 0x1401
+const HALVES: i32 = 0x140B
+const DEPTH24: i32 = 0x81A6
+const COLOR_SLOT: i32 = 0x8CE0
+const DEPTH_SLOT: i32 = 0x8D00
+const MAG: i32 = 0x2800
+const MIN: i32 = 0x2801
+const WRAP_S: i32 = 0x2802
+const WRAP_T: i32 = 0x2803
+const MAX_LEVEL: i32 = 0x813D
+const LINEAR: i32 = 0x2601
+const LINEAR_MIPMAP: i32 = 0x2703
+const CLAMP: i32 = 0x812F
+const REPEAT: i32 = 0x2901
+const COLORS: i32 = 0x4000
+const DEPTHS: i32 = 0x0100
+const DEPTH_TEST: i32 = 0x0B71
+const CULL: i32 = 0x0B44
+const BLEND: i32 = 0x0BE2
+const ONE: i32 = 1
+const ALPHA: i32 = 0x0302
+const REST: i32 = 0x0303
+
+/// A picture that is drawn first and looked at later.
+@derive(Copy)
+pub struct Picture { frame: i32, texture: i32, w: i32 = 1, h: i32 = 1 }
+
+fn Picture.new() -> Picture needs { Gl } { Picture { frame: Gl.frame(), texture: Gl.texture() } }
+
+/// Makes it `w` by `h`, in half floats, and empty.
+fn Picture.resize(p: Picture, w: i32, h: i32, mipmaps: bool) -> Picture needs { Gl } {
+    let q = Picture { frame: p.frame, texture: p.texture, w: std.num.max(w, 1), h: std.num.max(h, 1) }
+    Gl.bind(SPARE, TEXTURE_2D, q.texture)
+    Gl.image(TEXTURE_2D, 0, RGBA16F, q.w, q.h, RGBA, HALVES, [])
+    smooth(TEXTURE_2D, mipmaps, CLAMP)
+    Gl.draw_into(q.frame)
+    Gl.attach(TEXTURE_2D, q.texture, 0)
+    q
+}
+
+fn smooth(kind: i32, mipmaps: bool, wrap: i32) needs { Gl } {
+    Gl.parameter(kind, MAG, LINEAR)
+    Gl.parameter(kind, MIN, if mipmaps { LINEAR_MIPMAP } else { LINEAR })
+    Gl.parameter(kind, WRAP_S, wrap)
+    Gl.parameter(kind, WRAP_T, wrap)
+}
+
+fn Picture.start(p: Picture) needs { Gl } {
+    Gl.draw_into(p.frame)
+    Gl.viewport(0, 0, p.w, p.h)
+}
+
+// Where each program finds its textures.
+const NOISE_UNIT: i32 = 0
+const MIRROR_UNIT: i32 = 1
+const AROUND_UNIT: i32 = 2
+const BRDF_UNIT: i32 = 3
+const BEHIND_UNIT: i32 = 4
+/// The passes after the scene read from here on.
+const SPARE: i32 = 5
+
+fn build(vertex: str, fragment: str) -> i32 needs { Gl } {
+    let p = Gl.program(std.bytes.of_str("$HEAD$ROOM$vertex").view_of(), std.bytes.of_str("$HEAD$ROOM$fragment").view_of())
+    Gl.use_program(p)
+    name("uNoise", NOISE_UNIT)
+    name("uMirror", MIRROR_UNIT)
+    name("uAround", AROUND_UNIT)
+    name("uBrdf", BRDF_UNIT)
+    name("uBehind", BEHIND_UNIT)
+    for i in 0..6 { name("uFrom$i", SPARE + i.to_i32()) }
+    p
+}
+
+fn name(sampler: str, unit: i32) needs { Gl } { Gl.sampler(std.bytes.of_str(sampler).view_of(), unit) }

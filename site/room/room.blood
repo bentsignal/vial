@@ -1,0 +1,519 @@
+/// The picture on the page: one room, one vial, and everything in it made here.
+namespace room
+
+const DROPS: u64 = 4
+const RINGS: u64 = 6
+const BLOOMS: u64 = 5
+/// How high a drop is while it is out of sight.
+const AWAY: f32 = 99.0
+
+@derive(Copy)
+pub struct Drop { x: f32, z: f32, next: f32, y: f32 = 99.0 }
+
+/// Where a drop fell in, and when.
+@derive(Copy)
+pub struct Ring { x: f32 = 0.0, z: f32 = 0.0, at: f32 = -99.0 }
+
+@derive(Copy)
+struct Spot { x: f32 = 0.0, y: f32 = 0.0 }
+
+/// The programs, made once.
+@derive(Copy)
+struct Programs {
+    panel: i32, floor: i32, wall: i32,
+    glass: i32, plain: i32, blood: i32, tide: i32, grime: i32, cap: i32, stopper: i32, drop: i32,
+    bright: i32, blur: i32, finish: i32,
+}
+
+/// Everything there is between two frames. The page keeps the memory it is in.
+@derive(Copy)
+pub struct Room {
+    programs: Programs
+    vial: Vial
+    panels: [Shape; 5]
+    floor: Shape
+    wall: Shape
+    drop: Shape
+    /// What the floor shows.
+    mirror: Picture
+    mirror_depth: i32
+    /// The scene, four samples to a pixel: a frame and what it draws into.
+    fine: i32
+    fine_color: i32
+    fine_depth: i32
+    /// The scene without the glass, to be seen through it, and all of it.
+    behind: Picture
+    whole: Picture
+    across: [Picture; 5]
+    down: [Picture; 5]
+    /// The page.
+    w: f32
+    h: f32
+    dpr: f32
+    /// The picture.
+    wide: i32
+    high: i32
+    /// How many pixels are drawn at most: turned down until it runs smoothly.
+    budget: f32 = 2_600_000.0
+    slow: f32 = 0.0
+    frames: i32 = 0
+    /// Nothing moves: for those who ask for that, and for the picture that is shared.
+    calm: bool
+    time: f32 = 0.0
+    pointer: Spot = Spot {}
+    eased: Spot = Spot {}
+    drops: [Drop; 4]
+    rings: [Ring; 6]
+    ring: u64 = 0
+    seed: u64 = 7
+}
+
+const LAMP: V3 = V3 { x: 0.9, y: 6.4, z: 1.9 }
+const LOOK: V3 = V3 { x: 0.0, y: 1.2, z: 0.0 }
+/// Half the height of what is seen at distance 1: 27 degrees.
+const HALF: f32 = 0.24007876
+const TURN: f32 = 2.3
+
+/// Where a panel is, how wide and high, how bright, and its colour.
+struct Panel { at: V3, w: f32, h: f32, light: V3 }
+
+fn panel(at: V3, w: f32, h: f32, strength: f32, r: f32, g: f32, b: f32) -> Panel { Panel { at: at, w: w, h: h, light: v3(r * strength, g * strength, b * strength) } }
+
+fn panels() -> Vec<Panel> {
+    [
+        panel(v3(-3.7, 2.6, -2.2), 1.2, 6.5, 15.0, 0.80, 0.92, 1.0),
+        panel(v3(3.6, 2.4, -2.6), 0.8, 6.5, 10.0, 1.0, 0.80, 0.70),
+        panel(v3(0.4, 0.6, -4.4), 3.6, 2.4, 4.0, 1.0, 0.10, 0.06),
+        panel(v3(-2.9, 4.4, 3.8), 1.2, 3.6, 5.0, 0.95, 0.97, 1.0),
+        panel(v3(0.9, 7.0, 1.4), 2.2, 1.0, 14.0, 1.0, 0.86, 0.70),
+    ]
+}
+
+/// How much memory the page has to keep for the room.
+@export("room_size") pub fn room_size() -> u32 { std.mem.size_of<Room>().to_u32() }
+
+@export("room_open") pub fn room_open(at: std.ffi.MutPtr<u8>, w: f32, h: f32, dpr: f32, calm: i32) {
+    provide { Gl, std.Unsafe } { std.ffi.MutPtr.from_raw<Room>(at.raw()).write(Room.new(w, h, dpr, calm != 0)) }
+}
+
+@export("room_resize") pub fn room_resize(at: std.ffi.MutPtr<u8>, w: f32, h: f32, dpr: f32) {
+    provide { Gl, std.Unsafe } {
+        let kept = std.ffi.MutPtr.from_raw<Room>(at.raw())
+        let r = kept.read()
+        r.w = w
+        r.h = h
+        r.dpr = dpr
+        r.fit()
+        kept.write(r)
+    }
+}
+
+/// Where the pointer is, from -1 to 1.
+@export("room_point") pub fn room_point(at: std.ffi.MutPtr<u8>, x: f32, y: f32) {
+    provide { std.Unsafe } {
+        let kept = std.ffi.MutPtr.from_raw<Room>(at.raw())
+        let r = kept.read()
+        r.pointer = Spot { x: x, y: y }
+        kept.write(r)
+    }
+}
+
+/// Draws the room `seconds` after the last time.
+@export("room_draw") pub fn room_draw(at: std.ffi.MutPtr<u8>, seconds: f32) {
+    provide { Gl, std.Unsafe } {
+        let kept = std.ffi.MutPtr.from_raw<Room>(at.raw())
+        let r = kept.read()
+        r.pass(seconds)
+        r.draw()
+        kept.write(r)
+    }
+}
+
+fn skin(defines: str, skin: str) -> i32 needs { Gl } { build(SHAPE, "$defines$SKIN_HEAD$NOISE$AROUND$SKIN_START{$skin}$SKIN_END") }
+
+fn tiled(defines: str) -> i32 needs { Gl } { build(SHAPE, "$defines$TILED_START$NOISE$TILES$SURFACE$TILED") }
+
+fn Room.random(mut r: Room) -> f32 {
+    r.seed = r.seed * 16807 % 2147483647
+    r.seed.to_f32() / 2147483647.0
+}
+
+fn Room.new(w: f32, h: f32, dpr: f32, calm: bool) -> Room needs { Gl } {
+    let s = Shapes {}
+    let vial = s.vial()
+    // A ball, a little longer than it is wide.
+    let ball: Vec<Bend> = []
+    for i in 0..=12 {
+        let (sin, cos) = std.f32.sin_cos(std.f32.PI * i.to_f32() / 12.0)
+        ball.push(b(sin * 0.035, cos * -0.0595, 0.0))
+    }
+    let sheets: Vec<Shape> = []
+    for p in panels() {
+        let back = p.at.minus(v3(0.0, 1.4, 0.0)).unit()
+        let right = v3(0.0, 1.0, 0.0).cross(back).unit()
+        let up = back.cross(right)
+        sheets.push(s.sheet(p.at, v3(right.x * p.w / 2.0, right.y * p.w / 2.0, right.z * p.w / 2.0), v3(up.x * p.h / 2.0, up.y * p.h / 2.0, up.z * p.h / 2.0)))
+    }
+    let drop = s.turn(ball, 16)
+    let floor = s.sheet(v3(0.0, 0.0, 3.0), v3(15.0, 0.0, 0.0), v3(0.0, 0.0, -11.0))
+    let wall = s.sheet(v3(0.0, 6.0, -5.2), v3(15.0, 0.0, 0.0), v3(0.0, 6.0, 0.0))
+    Gl.shapes(s.corners, s.triangles)
+
+    let programs = Programs {
+        panel: build(PANEL_SHAPE, PANEL)
+        floor: tiled("")
+        wall: tiled("#define WALL\n")
+        glass: skin("#define GLASS\n", GLASS_SKIN)
+        plain: skin("", PLAIN_SKIN)
+        blood: skin("", BLOOD_SKIN)
+        tide: skin("#define TWO_SIDES\n", TIDE_SKIN)
+        grime: skin("", GRIME_SKIN)
+        cap: skin("", CAP_SKIN)
+        stopper: skin("#define TWO_SIDES\n", STOPPER_SKIN)
+        drop: skin("", DROP_SKIN)
+        bright: build(FILL, BRIGHT)
+        blur: build(FILL, BLUR)
+        finish: build(FILL, FINISH)
+    }
+    let r = Room {
+        programs: programs
+        vial: vial
+        panels: [sheets[0], sheets[1], sheets[2], sheets[3], sheets[4]]
+        floor: floor
+        wall: wall
+        drop: drop
+        mirror: Picture.new()
+        mirror_depth: Gl.buffer()
+        fine: Gl.frame()
+        fine_color: Gl.buffer()
+        fine_depth: Gl.buffer()
+        behind: Picture.new()
+        whole: Picture.new()
+        across: [Picture.new(), Picture.new(), Picture.new(), Picture.new(), Picture.new()]
+        down: [Picture.new(), Picture.new(), Picture.new(), Picture.new(), Picture.new()]
+        w: w
+        h: h
+        dpr: dpr
+        wide: 1
+        high: 1
+        calm: calm
+        rings: [Ring {}; 6]
+        drops: [Drop { x: 1.25, z: 1.0, next: 1.2 }, Drop { x: -1.5, z: 1.75, next: 2.9 }, Drop { x: 0.35, z: 2.3, next: 4.6 }, Drop { x: 2.3, z: 0.4, next: 6.3 }]
+    }
+    r.speckle()
+    r.light()
+    if calm {
+        r.time = 25.0
+        r.rings[0] = Ring { x: 1.25, z: 1.0, at: 24.0 }
+        r.rings[1] = Ring { x: -0.9, z: 1.9, at: 24.45 }
+    }
+    r.fit()
+    r
+}
+
+/// The random texture that all noise comes from.
+fn Room.speckle(mut r: Room) needs { Gl } {
+    let all: Vec<u8> = []
+    for _ in 0..256 * 256 * 4u64 {
+        let _ = r.random()
+        all.push((r.seed >> 8 & 255).to_u8())
+    }
+    Gl.bind(NOISE_UNIT, TEXTURE_2D, Gl.texture())
+    Gl.image(TEXTURE_2D, 0, RGBA8, 256, 256, RGBA, BYTES, all)
+    smooth(TEXTURE_2D, false, REPEAT)
+}
+
+/// Works out how the panels light things, from every side and for every roughness.
+fn Room.light(mut r: Room) needs { Gl } {
+    let table = Gl.texture()
+    let frame = Gl.frame()
+    Gl.bind(BRDF_UNIT, TEXTURE_2D, table)
+    Gl.image(TEXTURE_2D, 0, RG16F, 16, 16, RG, HALVES, [])
+    smooth(TEXTURE_2D, false, CLAMP)
+    Gl.draw_into(frame)
+    Gl.attach(TEXTURE_2D, table, 0)
+    Gl.viewport(0, 0, 16, 16)
+    Gl.use_program(build(FILL, "$SAMPLES$BRDF"))
+    Gl.fill()
+
+    // The panels as they are.
+    let sharp = Gl.texture()
+    Gl.bind(SPARE, CUBE, sharp)
+    for f in 0..6 { Gl.image(CUBE_FACE + f.to_i32(), 0, RGBA16F, 256, 256, RGBA, HALVES, []) }
+    smooth(CUBE, true, CLAMP)
+    Gl.viewport(0, 0, 256, 256)
+    let sides: [(V3, V3, V3); 6] = [
+        (v3(0.0, 0.0, -1.0), v3(0.0, -1.0, 0.0), v3(-1.0, 0.0, 0.0)),
+        (v3(0.0, 0.0, 1.0), v3(0.0, -1.0, 0.0), v3(1.0, 0.0, 0.0)),
+        (v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, -1.0, 0.0)),
+        (v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0)),
+        (v3(1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 0.0, -1.0)),
+        (v3(-1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0)),
+    ]
+    let middle = v3(0.0, 0.0, 0.0)
+    for f in 0..6 {
+        let side = sides[f]
+        Gl.attach(CUBE_FACE + f.to_i32(), sharp, 0)
+        Gl.clear_color(0.006, 0.005, 0.006, 1.0)
+        Gl.clear(COLORS)
+        r.numbers(view(middle, side.0, side.1, side.2), lens(1.0, 1.0, 0.0, 0.0, 0.1, 40.0), middle, 0.6, 1.0, 1.0)
+        r.draw_panels()
+    }
+    Gl.bind(SPARE, CUBE, sharp)
+    Gl.smaller(CUBE)
+
+    // And as rougher and rougher things see them.
+    let around = Gl.texture()
+    let last: i32 = 5
+    Gl.bind(AROUND_UNIT, CUBE, around)
+    for level in 0i32..=last {
+        for f in 0i32..6 { Gl.image(CUBE_FACE + f, level, RGBA16F, 256 >> level, 256 >> level, RGBA, HALVES, []) }
+    }
+    smooth(CUBE, true, CLAMP)
+    Gl.parameter(CUBE, MAX_LEVEL, last)
+    let rougher = build(FILL, "$SAMPLES$ROUGHER")
+    Gl.use_program(rougher)
+    for level in 0i32..=last {
+        let rough = 1.0 - (1.0 - level.to_f32() / last.to_f32()).sqrt()
+        let every = level > last - 3
+        let bias = if every { 4.0 } else if level > 0 { 8.5 + 0.5 * (6.0 / (256.0 * rough.pow(4.0))).log2() } else { 0.0 }
+        Gl.viewport(0, 0, 256 >> level, 256 >> level)
+        for f in 0i32..6 {
+            Gl.attach(CUBE_FACE + f, around, level)
+            Gl.attribute(2, f.to_f32(), rough, bias, if every { 1.0 } else { 0.0 })
+            Gl.fill()
+        }
+    }
+}
+
+/// Makes everything as large as the page is now, but no larger than it can draw.
+fn Room.fit(mut r: Room) needs { Gl } {
+    let ratio = std.f32.min(std.f32.min(r.dpr, 2.0), (r.budget / (r.w * r.h)).sqrt())
+    r.wide = std.num.max((r.w * ratio).to_i32(), 1)
+    r.high = std.num.max((r.h * ratio).to_i32(), 1)
+    Gl.canvas_size(r.wide, r.high)
+    r.mirror = r.mirror.resize(r.wide / 2, r.high / 2, true)
+    Gl.attach_buffer(DEPTH_SLOT, r.mirror_depth, DEPTH24, 0, r.mirror.w, r.mirror.h)
+    r.behind = r.behind.resize(r.wide, r.high, true)
+    r.whole = r.whole.resize(r.wide, r.high, false)
+    Gl.draw_into(r.fine)
+    Gl.attach_buffer(COLOR_SLOT, r.fine_color, RGBA16F, 4, r.wide, r.high)
+    Gl.attach_buffer(DEPTH_SLOT, r.fine_depth, DEPTH24, 4, r.wide, r.high)
+    let w = r.wide
+    let h = r.high
+    for i in 0..BLOOMS {
+        w = (w + 1) / 2
+        h = (h + 1) / 2
+        r.across[i] = r.across[i].resize(w, h, false)
+        r.down[i] = r.down[i].resize(w, h, false)
+    }
+    // These are only ever read here.
+    Gl.bind(MIRROR_UNIT, TEXTURE_2D, r.mirror.texture)
+    Gl.bind(BEHIND_UNIT, TEXTURE_2D, r.behind.texture)
+}
+
+/// Lets time pass.
+fn Room.pass(mut r: Room, seconds: f32) needs { Gl } {
+    if r.calm { return }
+    let step = std.f32.min(seconds, 0.1)
+    r.time += step
+    // Too slow for a while: draw fewer pixels.
+    r.slow = r.slow * 0.95 + step * 0.05
+    r.frames += 1
+    if r.frames > 60 && r.slow > 0.024 && r.budget > 300_000.0 {
+        r.budget *= 0.7
+        r.slow = 0.0
+        r.frames = 0
+        r.fit()
+    }
+    r.eased = Spot { x: r.eased.x + (r.pointer.x - r.eased.x) * 0.03, y: r.eased.y + (r.pointer.y - r.eased.y) * 0.03 }
+    for i in 0..DROPS {
+        let d = r.drops[i]
+        let y = 5.5 - 4.9 * (r.time - d.next) * (r.time - d.next)
+        if r.time < d.next { d.y = AWAY }
+        else if y > 0.0 { d.y = y }
+        else {
+            r.rings[r.ring % RINGS] = Ring { x: d.x, z: d.z, at: r.time }
+            r.ring += 1
+            d.next = r.time + 2.4 + r.random() * 5.0
+            d.y = AWAY
+        }
+        r.drops[i] = d
+    }
+}
+
+/// An old lamp: mostly steady, now and then not.
+fn Room.lamp(r: Room) -> f32 {
+    if r.calm { return 1.0 }
+    let t = r.time
+    let bad = (t * 0.61).sin() + (t * 1.43).sin() > 1.72
+    (if bad { 0.45 + 0.55 * ((t * 31.0).sin() * (t * 17.3).sin()).abs() } else { 1.0 }) * (0.97 + 0.03 * (t * 47.0).sin())
+}
+
+/// Tells every program what is so for all of them: `ROOM` in light.blood.
+fn Room.numbers(r: Room, view: [f32; 16], lens: [f32; 16], eye: V3, seen: f32, lamp: f32, shine: f32) needs { Gl } {
+    let all: Vec<f32> = Vec.with_capacity(88)
+    for x in view { all.push(x) }
+    for x in lens { all.push(x) }
+    // From here to where that is in the picture, from 0 to 1.
+    let half: [f32; 16] = [0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5, 1.0]
+    let below = r.below()
+    for x in times(half, times(below.1, below.0)) { all.push(x) }
+    // It is still coming out of somewhere.
+    let spread = 2.1 + 1.7 * (1.0 - (0.0 - r.time / 40.0).exp())
+    for x in [eye.x, eye.y, eye.z, r.time, LAMP.x, LAMP.y, LAMP.z, lamp, spread, seen, shine, r.wide.to_f32()] { all.push(x) }
+    for ring in r.rings { for x in [ring.x, ring.z, ring.at, 0.0] { all.push(x) } }
+    Gl.numbers(all)
+}
+
+fn Room.eye(r: Room) -> V3 {
+    let turn = -0.22 + r.eased.x * 0.16 + (r.time * 0.11).sin() * 0.07
+    let far: f32 = if r.w > r.h { 9.4 } else { 12.5 }
+    v3(turn.sin() * far, 2.75 - r.eased.y * 0.45 + (r.time * 0.17).sin() * 0.08, turn.cos() * far)
+}
+
+/// The words are beside the vial, or under it on a phone: how far off the middle it is.
+fn Room.aside(r: Room) -> (f32, f32) {
+    if r.w > r.h { (0.0 - 2.0 * std.f32.min(0.17, 0.07 + r.w / r.h * 0.055), 0.0) } else { (0.0, -0.34) }
+}
+
+/// The room as it is seen, and as it is seen from under the floor, left and right swapped.
+fn Room.above(r: Room) -> ([f32; 16], [f32; 16]) {
+    let (x, y) = r.aside()
+    (look(r.eye(), LOOK, v3(0.0, 1.0, 0.0)), lens(HALF * r.w / r.h, HALF, 0.0 - x, 0.0 - y, 0.1, 60.0))
+}
+
+fn Room.under(r: Room) -> V3 {
+    let e = r.eye()
+    v3(e.x, 0.0 - e.y, e.z)
+}
+
+fn Room.below(r: Room) -> ([f32; 16], [f32; 16]) {
+    let (x, y) = r.aside()
+    (look(r.under(), v3(LOOK.x, 0.0 - LOOK.y, LOOK.z), v3(0.0, -1.0, 0.0)), lens(HALF * r.w / r.h, HALF, x, 0.0 - y, 0.1, 60.0))
+}
+
+fn Shape.draw(s: Shape, program: i32) needs { Gl } {
+    Gl.use_program(program)
+    Gl.draw(s.first, s.count)
+}
+
+fn Room.draw_panels(r: Room) needs { Gl } {
+    Gl.enable(BLEND)
+    Gl.blend(ALPHA, ONE, ONE, ONE)
+    Gl.disable(CULL)
+    let i: u64 = 0
+    for p in panels() {
+        Gl.attribute(2, p.light.x, p.light.y, p.light.z, 0.0)
+        r.panels[i].draw(r.programs.panel)
+        i += 1
+    }
+    Gl.disable(BLEND)
+    Gl.enable(CULL)
+}
+
+/// Everything that hides what is behind it.
+fn Room.solid(r: Room) needs { Gl } {
+    let p = r.programs
+    let v = r.vial
+    Gl.clear_color(0.0003, 0.0003, 0.0003, 1.0)
+    Gl.depth_mask(1)
+    Gl.clear(COLORS | DEPTHS)
+    Gl.enable(DEPTH_TEST)
+    Gl.enable(CULL)
+    Gl.attribute(2, 0.0, 0.0, 0.0, TURN)
+    v.blood.draw(p.blood)
+    v.cap.draw(p.cap)
+    Gl.disable(CULL)
+    v.stopper.draw(p.stopper)
+    v.under.draw(p.stopper)
+    v.tide.draw(p.tide)
+    Gl.enable(CULL)
+    for d in r.drops {
+        if d.y < AWAY {
+            Gl.attribute(2, d.x, d.y, d.z, 0.0)
+            r.drop.draw(p.drop)
+        }
+    }
+    Gl.attribute(2, 0.0, 0.0, 0.0, 0.0)
+    r.wall.draw(p.wall)
+}
+
+fn Room.grime(r: Room) needs { Gl } {
+    Gl.enable(BLEND)
+    Gl.blend(ALPHA, REST, ONE, REST)
+    Gl.depth_mask(0)
+    r.vial.grime.draw(r.programs.grime)
+    Gl.depth_mask(1)
+    Gl.disable(BLEND)
+}
+
+fn Room.draw(r: Room) needs { Gl } {
+    let p = r.programs
+    let lamp = r.lamp()
+    let shine = 0.35 + 0.65 * lamp
+
+    // What the floor shows.
+    let below = r.below()
+    r.mirror.start()
+    r.numbers(below.0, below.1, r.under(), 0.11, lamp, shine)
+    r.solid()
+    Gl.depth_mask(0)
+    r.draw_panels()
+    Gl.depth_mask(1)
+    Gl.enable(BLEND)
+    Gl.blend(ALPHA, REST, ONE, REST)
+    Gl.attribute(2, 0.0, 0.0, 0.0, TURN)
+    r.vial.glass.draw(p.plain)
+    r.grime()
+    Gl.bind(MIRROR_UNIT, TEXTURE_2D, r.mirror.texture)
+    Gl.smaller(TEXTURE_2D)
+
+    // The room.
+    let above = r.above()
+    Gl.draw_into(r.fine)
+    Gl.viewport(0, 0, r.wide, r.high)
+    r.numbers(above.0, above.1, r.eye(), 0.11, lamp, shine)
+    r.solid()
+    r.floor.draw(p.floor)
+    Gl.copy(r.fine, r.behind.frame, r.wide, r.high)
+    Gl.bind(BEHIND_UNIT, TEXTURE_2D, r.behind.texture)
+    Gl.smaller(TEXTURE_2D)
+    Gl.draw_into(r.fine)
+    Gl.attribute(2, 0.0, 0.0, 0.0, TURN)
+    r.vial.glass.draw(p.glass)
+    r.grime()
+    Gl.copy(r.fine, r.whole.frame, r.wide, r.high)
+
+    // The glow of what is bright.
+    Gl.disable(DEPTH_TEST)
+    Gl.disable(CULL)
+    Gl.bind(SPARE, TEXTURE_2D, r.whole.texture)
+    r.down[0].start()
+    Gl.use_program(p.bright)
+    Gl.fill()
+    Gl.use_program(p.blur)
+    // The first of them starts from what is bright, each next one from the one before.
+    let from = r.down[0].texture
+    for i in 0..BLOOMS {
+        let a = r.across[i]
+        let d = r.down[i]
+        let taps = 6.0 + 4.0 * i.to_f32()
+        a.start()
+        Gl.bind(SPARE, TEXTURE_2D, from)
+        Gl.attribute(2, 1.0 / a.w.to_f32(), 0.0, taps, 0.0)
+        Gl.fill()
+        d.start()
+        Gl.bind(SPARE, TEXTURE_2D, a.texture)
+        Gl.attribute(2, 0.0, 1.0 / a.h.to_f32(), taps, 0.0)
+        Gl.fill()
+        from = d.texture
+    }
+
+    Gl.draw_into(0)
+    Gl.viewport(0, 0, r.wide, r.high)
+    Gl.bind(SPARE, TEXTURE_2D, r.whole.texture)
+    for i in 0..BLOOMS { Gl.bind(SPARE + 1 + i.to_i32(), TEXTURE_2D, r.down[i].texture) }
+    Gl.use_program(p.finish)
+    Gl.fill()
+}

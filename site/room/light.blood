@@ -1,0 +1,318 @@
+namespace room
+//! How things look in light: the usual physically based model (GGX with energy compensation, a clear
+//! coat, glass that shows what is behind it), lit by one lamp and by the panels around the room.
+
+const HEAD: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp samplerCube;
+"#
+
+/// `numbers` in room.blood fills this in, in this order.
+const ROOM: str = r#"
+layout(std140) uniform Room {
+  mat4 uView, uProjection, uMirrorMatrix;
+  vec3 uEye; float uTime;
+  vec3 uLampAt; float uLamp;
+  float uSpread, uSeen, uShine; float uWidth;
+  vec4 uDrops[6];
+};
+"#
+
+/// Slot 2 moves and turns the shape, or says something to the fragments.
+const SHAPE: str = r#"
+layout(location = 0) in vec3 aAt; layout(location = 1) in vec3 aNormal; layout(location = 2) in vec4 aSet;
+out vec3 vAt, vNormal, vWorld;
+vec3 turned(vec3 p) { float s = sin(aSet.w), c = cos(aSet.w); return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x); }
+void main() {
+  vAt = aAt; vNormal = turned(aNormal); vWorld = turned(aAt) + aSet.xyz;
+  gl_Position = uProjection * uView * vec4(vWorld, 1.0);
+}
+"#
+
+const FILL: str = r#"
+layout(location = 2) in vec4 aSet; flat out vec4 vSet; out vec2 v;
+void main() {
+  v = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);
+  vSet = aSet; gl_Position = vec4(v * 2.0 - 1.0, 0.0, 1.0);
+}
+"#
+
+/// Panels nobody sees except in the glass and in the blood, as in the icon.
+const PANEL_SHAPE: str = r#"
+layout(location = 0) in vec3 aAt; layout(location = 1) in vec3 aNormal; layout(location = 2) in vec4 aSet;
+out vec2 v; flat out vec4 vSet;
+void main() { v = aNormal.xy; vSet = aSet; gl_Position = uProjection * uView * vec4(aAt, 1.0); }
+"#
+const PANEL: str = r#"
+in vec2 v; flat in vec4 vSet; out vec4 oColor;
+void main() {
+  vec2 e = 1.0 - smoothstep(0.1, 1.0, abs(v));
+  oColor = vec4(vSet.rgb * uSeen * e.x * e.y * mix(0.6, 1.0, uLamp), 1.0);
+}
+"#
+
+// ---- What is worked out once
+
+const SAMPLES: str = r#"
+const float PI = 3.14159265;
+vec2 spread(uint i, uint n) {
+  uint b = i;
+  b = (b << 16u) | (b >> 16u);
+  b = ((b & 0x55555555u) << 1u) | ((b & 0xAAAAAAAAu) >> 1u);
+  b = ((b & 0x33333333u) << 2u) | ((b & 0xCCCCCCCCu) >> 2u);
+  b = ((b & 0x0F0F0F0Fu) << 4u) | ((b & 0xF0F0F0F0u) >> 4u);
+  b = ((b & 0x00FF00FFu) << 8u) | ((b & 0xFF00FF00u) >> 8u);
+  return vec2(float(i) / float(n), float(b) * 2.3283064365386963e-10);
+}
+"#
+
+/// The room around the vial, as rough things see it. vSet: face, roughness, level, whether every texel counts.
+const ROUGHER: str = r#"
+in vec2 v; flat in vec4 vSet; out vec4 oColor;
+uniform samplerCube uFrom0;
+void main() {
+  vec2 p = v * 2.0 - 1.0; int face = int(vSet.x);
+  vec3 n = normalize(face == 0 ? vec3(1.0, -p.y, -p.x) : face == 1 ? vec3(-1.0, -p.y, p.x) : face == 2 ? vec3(p.x, 1.0, p.y)
+    : face == 3 ? vec3(p.x, -1.0, -p.y) : face == 4 ? vec3(p.x, -p.y, 1.0) : vec3(-p.x, -p.y, -1.0));
+  float a2 = pow(vSet.y, 4.0), total = 0.0; vec3 sum = vec3(0.0);
+  if (vSet.y == 0.0) { oColor = vec4(textureLod(uFrom0, n, 0.0).rgb, 1.0); return; }
+  if (vSet.w > 0.0) {
+    // Every texel of a small copy: no noise however rough.
+    int size = textureSize(uFrom0, 0).x >> int(vSet.z);
+    for (int side = 0; side < 3; side++) for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+      vec2 q = (vec2(x, y) + 0.5) * 2.0 / float(size) - 1.0;
+      vec3 d = side == 0 ? vec3(1.0, q) : side == 1 ? vec3(q.x, 1.0, q.y) : vec3(q, 1.0);
+      float near = inversesqrt(1.0 + dot(q, q)), nl = dot(n, d);
+      d *= nl < 0.0 ? -1.0 : 1.0; nl = abs(nl) * near;
+      float k = 1.0 + a2 + (a2 - 1.0) * nl, w = nl * near * near * near / (k * k);
+      sum += textureLod(uFrom0, d, vSet.z).rgb * w; total += w;
+    }
+  } else {
+    vec3 side = normalize(cross(abs(n.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), n)), up = cross(n, side);
+    for (uint i = 0u; i < 256u; i++) {
+      vec2 r = spread(i, 256u);
+      float q = 1.0 / (1.0 - r.x + a2 * r.x), nl = (1.0 - r.x - a2 * r.x) * q;
+      if (nl <= 0.0) continue;
+      float phi = 2.0 * PI * r.y, s = 2.0 * sqrt(a2 * r.x * (1.0 - r.x)) * q;
+      vec3 l = n * nl + (side * cos(phi) + up * sin(phi)) * s;
+      sum += textureLod(uFrom0, l, max(log2(a2 * q) + vSet.z, 0.0)).rgb * nl; total += nl;
+    }
+  }
+  oColor = vec4(sum / total, 1.0);
+}
+"#
+
+/// How much a surface reflects: x is roughness, y how straight it is looked at. Scale and offset for F0.
+const BRDF: str = r#"
+in vec2 v; out vec4 oColor;
+void main() {
+  float a = v.x * v.x, a2 = a * a, nv = v.y; vec3 e = vec3(sqrt(1.0 - nv * nv), 0.0, nv); vec2 sum = vec2(0.0);
+  for (uint i = 0u; i < 1024u; i++) {
+    vec2 r = spread(i, 1024u);
+    float c = sqrt((1.0 - r.y) / (1.0 + (a2 - 1.0) * r.y)), s = sqrt(1.0 - c * c);
+    vec3 h = vec3(cos(2.0 * PI * r.x) * s, sin(2.0 * PI * r.x) * s, c);
+    float vh = max(dot(e, h), 0.0), nl = 2.0 * vh * h.z - e.z;
+    if (nl <= 0.0) continue;
+    float g = 2.0 * nl * vh / (h.z * (nl * sqrt(a2 + (1.0 - a2) * nv * nv) + nv * sqrt(a2 + (1.0 - a2) * nl * nl)));
+    float f = pow(1.0 - vh, 5.0);
+    sum += vec2(1.0 - f, f) * g;
+  }
+  oColor = vec4(sum / 1024.0, 0.0, 1.0);
+}
+"#
+
+// ---- Skins
+
+const SKIN_HEAD: str = r#"
+in vec3 vAt, vNormal, vWorld; out vec4 oColor;
+uniform sampler2D uNoise, uBrdf, uBehind; uniform samplerCube uAround;
+const float PI = 3.14159265;
+vec3 linear(vec3 c) { c /= 255.0; return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, step(c, vec3(0.04045))); }
+"#
+
+const SKIN_START: str = r#"
+vec3 around3(vec3 d, float rough) { return textureLod(uAround, d, 5.0 * rough * (2.0 - rough)).rgb * uShine; }
+vec3 mirrored(vec3 n, vec3 v, float rough) { return around3(normalize(mix(reflect(-v, n), n, pow(rough, 4.0))), rough); }
+/// What the lamp leaves in a highlight, without its colour.
+vec3 highlight(vec3 l, vec3 v, vec3 n, vec3 f0, float rough) {
+  float a2 = pow(rough, 4.0); vec3 h = normalize(l + v);
+  float nl = clamp(dot(n, l), 0.0, 1.0), nv = clamp(dot(n, v), 0.0, 1.0), nh = clamp(dot(n, h), 0.0, 1.0);
+  float d = nh * nh * (a2 - 1.0) + 1.0;
+  float g = 0.5 / max(nl * sqrt(a2 + (1.0 - a2) * nv * nv) + nv * sqrt(a2 + (1.0 - a2) * nl * nl), 1e-6);
+  return mix(f0, vec3(1.0), pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0)) * g * a2 / (PI * d * d);
+}
+/// Light that leaves at once, and light that bounced in the roughness first.
+void scatter(vec2 brdf, vec3 f0, out vec3 once, out vec3 more) {
+  once = f0 * brdf.x + brdf.y;
+  float rest = 1.0 - brdf.x - brdf.y; vec3 mean = f0 + (1.0 - f0) * 0.047619;
+  more = once * mean / (1.0 - rest * mean) * rest;
+}
+#ifdef GLASS
+vec4 cubic(float a) {
+  float b = 1.0 - a, w0 = b * b * b, w3 = a * a * a, w1 = 3.0 * w3 - 6.0 * a * a + 4.0, w2 = 6.0 - w0 - w1 - w3;
+  return vec4(w0 + w1, w2 + w3, w1 / (w0 + w1) - 1.0, 1.0 + w3 / (w2 + w3));
+}
+vec3 softly(vec2 uv, float level) {
+  vec2 size = vec2(textureSize(uBehind, int(level))), p = uv * size + 0.5, i = floor(p) - 0.5;
+  vec4 x = cubic(fract(p.x)), y = cubic(fract(p.y));
+  return (y.x * (x.x * textureLod(uBehind, (i + vec2(x.z, y.z)) / size, level).rgb + x.y * textureLod(uBehind, (i + vec2(x.w, y.z)) / size, level).rgb)
+    + y.y * (x.x * textureLod(uBehind, (i + vec2(x.z, y.w)) / size, level).rgb + x.y * textureLod(uBehind, (i + vec2(x.w, y.w)) / size, level).rgb)) / 36.0;
+}
+#endif
+void main() {
+  vec4 color = vec4(1.0);
+  float rough = 1.0, metal = 0.0, coat = 0.0, coatRough = 0.0, bump = 0.0;
+  float turn = atan(vAt.z, vAt.x) / 6.28319 + 0.5;
+"#
+
+const SKIN_END: str = r#"
+  vec3 v = normalize(uEye - vWorld), even = normalize(vNormal);
+#ifdef TWO_SIDES
+  if (!gl_FrontFacing) even = -even;
+#endif
+  vec3 px = -dFdx(vWorld), py = -dFdy(vWorld), r1 = cross(py, even), r2 = cross(even, px);
+  float det = dot(px, r1);
+  vec3 n = normalize(abs(det) * even + sign(det) * (dFdx(bump) * r1 + dFdy(bump) * r2));
+
+  // Where it curves a lot it cannot be sharp.
+  vec3 bend = max(abs(dFdx(even)), abs(dFdy(even)));
+  float curve = max(max(bend.x, bend.y), bend.z);
+  rough = min(max(rough, 0.045) + curve, 1.0);
+  coatRough = min(max(coatRough, 0.045) + curve, 1.0);
+
+  vec3 matt = color.rgb * (1.0 - metal), f0 = mix(vec3(0.04), color.rgb, metal);
+  float nv = clamp(dot(n, v), 0.0, 1.0);
+  vec2 brdf = texture(uBrdf, vec2(rough, nv)).rg;
+
+  // The lamp
+  vec3 l = uLampAt - vWorld; float far = length(l); l /= far;
+  float away = clamp(1.0 - pow(far / 14.0, 4.0), 0.0, 1.0);
+  vec3 lamp = vec3(1.0, 0.7157, 0.4564) * 62.0 * uLamp * away * away / pow(far, 1.6)
+    * smoothstep(0.813878, 0.998079, dot(l, normalize(uLampAt - vec3(0.0, 0.8, 0.0))));
+  vec3 lit = lamp * clamp(dot(n, l), 0.0, 1.0);
+  vec3 shine = lit * highlight(l, v, n, f0, rough) * (1.0 + f0 * (1.0 / (brdf.x + brdf.y) - 1.0));
+  vec3 body = lit * matt / PI * (1.0 - mix(0.04, 1.0, pow(1.0 - clamp(dot(v, normalize(l + v)), 0.0, 1.0), 5.0)));
+
+  // The room
+  vec3 once, more, onceMetal, moreMetal, everywhere = around3(n, 1.0);
+  scatter(brdf, vec3(0.04), once, more);
+  scatter(brdf, color.rgb, onceMetal, moreMetal);
+  body += matt * (1.0 - once - more) * everywhere;
+  shine += mirrored(n, v, rough) * mix(once, onceMetal, metal) + mix(more, moreMetal, metal) * everywhere;
+
+#ifdef GLASS
+  // What is behind it, bent and tinted by the wall it goes through.
+  vec4 at = uProjection * uView * vec4(vWorld + normalize(refract(-v, n, 1.0 / 1.5)) * 0.12, 1.0);
+  float level = log2(uWidth) * rough;
+  vec3 seen = mix(softly(at.xy / at.w * 0.5 + 0.5, floor(level)), softly(at.xy / at.w * 0.5 + 0.5, ceil(level)), fract(level));
+  body = seen * color.rgb * pow(linear(vec3(169.0, 166.0, 140.0)), vec3(0.12 / 1.2)) * (1.0 - f0 * brdf.x - brdf.y);
+  color.a = 1.0;
+#endif
+  vec3 c = body + shine;
+  if (coat > 0.0) {
+    float cv = clamp(dot(even, v), 0.0, 1.0);
+    vec2 b = texture(uBrdf, vec2(coatRough, cv)).rg;
+    vec3 gloss = lamp * clamp(dot(even, l), 0.0, 1.0) * highlight(l, v, even, vec3(0.04), coatRough)
+      + mirrored(even, v, coatRough) * (0.04 * b.x + b.y);
+    c = c * (1.0 - coat * (0.04 + 0.96 * pow(1.0 - cv, 5.0))) + gloss * coat;
+  }
+  oColor = vec4(c, color.a);
+}
+"#
+
+// ---- Floor and wall
+
+const TILED_START: str = r#"
+in vec3 vAt, vNormal, vWorld; out vec4 oColor;
+uniform sampler2D uNoise, uMirror;
+"#
+
+const TILED: str = r#"
+void main() {
+  vec3 p = vWorld;
+#ifdef WALL
+  Surface s = surface(p.xy + vec2(3.0, 0.0));
+  vec3 n = normalize(vec3(-s.slope, 1.0));
+#else
+  Surface s = surface(p.xz);
+  // Rings from the drops that fall in.
+  for (int i = 0; i < 6; i++) {
+    vec2 d = p.xz - uDrops[i].xy; float l = length(d), age = uTime - uDrops[i].z;
+    if (age > 4.0) continue;
+    float ring = l - age * 0.75;
+    s.slope += d / max(l, 0.01) * sin(ring * 34.0) * exp(-ring * ring * 26.0) * exp(-age * 1.3) * 0.28 * s.wet;
+  }
+  vec3 n = normalize(vec3(-s.slope.x, 1.0, -s.slope.y));
+#endif
+  vec3 v = normalize(uEye - p);
+  vec3 l = uLampAt - p; float dl = length(l); l /= dl;
+  // The lamp's shade keeps its light in a circle.
+  float cone = smoothstep(0.78, 0.97, dot(-l, normalize(vec3(0.0, 0.6, 0.0) - uLampAt)));
+  vec3 light = vec3(1.0, 0.84, 0.66) * uLamp * (26.0 * cone + 0.5) / (dl * dl);
+  float nl = max(dot(n, l), 0.0);
+  vec3 h = normalize(l + v);
+  float fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  vec3 c = s.albedo * light * nl;
+  c += light * nl * ggx(max(dot(n, h), 0.0), max(s.rough, 0.12)) * 0.045 * mix(0.35, 1.0, s.wet);
+#ifdef WALL
+  c += light * 0.4 * s.albedo;
+  c *= 0.55 * (1.0 - smoothstep(1.0, 8.5, length(p.xy - vec2(0.6, 0.8))));
+#else
+  float base = length(p.xz);
+  c *= mix(0.12, 1.0, smoothstep(0.55, 1.7, base));
+  vec4 at = uMirrorMatrix * vec4(p, 1.0);
+  vec2 uv = at.xy / at.w + n.xz * vec2(-0.32, 0.5) * mix(0.5, 1.0, s.wet);
+  vec3 seen = textureLod(uMirror, uv, 1.5 + s.rough * s.rough * 9.0).rgb;
+  c += seen * fres * mix(0.22, 1.0, s.wet) * (1.0 - s.joint * (1.0 - s.wet) * 0.9);
+  c *= exp(-max(length(p.xz) - 3.2, 0.0) * 0.17);
+#endif
+  oColor = vec4(c, 1.0);
+}
+"#
+
+// ---- What a lens and a film do to it
+
+const BRIGHT: str = r#"
+in vec2 v; out vec4 oColor; uniform sampler2D uFrom0;
+void main() {
+  vec3 c = texture(uFrom0, v).rgb;
+  oColor = vec4(c * smoothstep(0.9, 0.91, dot(c, vec3(0.2126, 0.7152, 0.0722))), 1.0);
+}
+"#
+
+/// vSet: which way, how far a step is, and how many steps.
+const BLUR: str = r#"
+in vec2 v; flat in vec4 vSet; out vec4 oColor; uniform sampler2D uFrom0;
+float bell(float i) { float s = vSet.z / 3.0; return 0.39894 * exp(-0.5 * i * i / (s * s)) / s; }
+void main() {
+  vec3 sum = texture(uFrom0, v).rgb * bell(0.0);
+  // Two texels with each look, between them.
+  for (float i = 1.0; i < vSet.z; i += 2.0) {
+    float a = bell(i), b = i + 1.0 < vSet.z ? bell(i + 1.0) : 0.0;
+    vec2 at = vSet.xy * (i + b / (a + b));
+    sum += (texture(uFrom0, v + at).rgb + texture(uFrom0, v - at).rgb) * (a + b);
+  }
+  oColor = vec4(sum, 1.0);
+}
+"#
+
+const FINISH: str = r#"
+in vec2 v; out vec4 oColor;
+uniform sampler2D uFrom0, uFrom1, uFrom2, uFrom3, uFrom4, uFrom5;
+vec3 film(vec3 x) { return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+vec3 at(vec2 p) {
+  return texture(uFrom0, p).rgb + 1.05 * (texture(uFrom1, p).rgb * 0.44 + texture(uFrom2, p).rgb * 0.52
+    + texture(uFrom3, p).rgb * 0.60 + texture(uFrom4, p).rgb * 0.68 + texture(uFrom5, p).rgb * 0.76);
+}
+void main() {
+  vec2 c = v - 0.5;
+  float edge = dot(c, c);
+  vec3 col = film(vec3(at(v - c * edge * 0.010).r, at(v).g, at(v + c * edge * 0.010).b) * 1.7);
+  col = pow(col, vec3(1.0 / 2.2)) * (1.0 - edge * 0.95);
+  float g = fract(sin(dot(gl_FragCoord.xy + fract(uTime) * 91.7, vec2(12.9898, 78.233))) * 43758.5453);
+  col += (g - 0.5) * 0.045 * (0.35 + col.g + col.r * 0.5);
+  oColor = vec4(col, 1.0);
+}
+"#

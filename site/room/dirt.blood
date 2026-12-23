@@ -1,8 +1,8 @@
-// The GLSL that everything in the room is dirty with.
+namespace room
+//! The GLSL that everything in the room is dirty with.
 
-/** Smooth noise from a small random texture: one lookup each. */
-export const NOISE = /* glsl */ `
-uniform sampler2D uNoise;
+/// Smooth noise from a small random texture: one lookup each.
+pub const NOISE: str = r#"
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -14,16 +14,11 @@ float fbm(vec2 p) {
   for (int i = 0; i < 4; i++) { s += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3; a *= 0.5; }
   return s / 0.9375;
 }
-`
+"#
 
-/**
- * Tiles, and the blood on them. `ground` is how high the tile is and `level` how high the blood
- * stands, so it runs along the joints first, as it would.
- */
-export const TILES = /* glsl */ `
-uniform float uSpread;
-uniform float uTime;
-uniform vec4 uDrops[6];
+/// Tiles, and the blood on them. `ground` is how high the tile is and `level` how high the blood
+/// stands, so it runs along the joints first, as it would.
+pub const TILES: str = r#"
 const float TILE = 0.92;
 
 float ground(vec2 p, out float joint, out vec4 id) {
@@ -77,10 +72,10 @@ float level(vec2 p) {
   return l;
 }
 #endif
-`
+"#
 
-/** The surface under a fragment: what colour, how wet, and which way it faces. */
-export const SURFACE = /* glsl */ `
+/// The surface under a fragment: what colour, how wet, and which way it faces.
+pub const SURFACE: str = r#"
 struct Surface { vec3 albedo; float wet; float deep; float rough; vec2 slope; float joint; };
 
 float skin(vec2 p, out float t, out float joint, out vec4 id) {
@@ -120,4 +115,4 @@ Surface surface(vec2 p) {
 }
 
 float ggx(float nh, float r) { float a = r * r, d = nh * nh * (a * a - 1.0) + 1.0; return a * a / (3.14159 * d * d); }
-`
+"#

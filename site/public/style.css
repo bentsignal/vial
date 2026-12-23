@@ -1,4 +1,8 @@
-@import '@fontsource/im-fell-double-pica/400.css';
+@font-face {
+  font-family: 'IM Fell Double Pica';
+  font-display: swap;
+  src: url('/im-fell.woff2') format('woff2');
+}
 
 :root {
   color-scheme: dark;

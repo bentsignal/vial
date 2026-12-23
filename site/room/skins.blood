@@ -1,0 +1,120 @@
+namespace room
+//! The vial's skins: what each part of it is made of, and what has happened to it since.
+
+/// The noise as the vial wears it, and the blood that ran down it.
+pub const AROUND: str = r#"
+// Askew and doubled, so the noise's own grid does not show.
+float turned(vec2 p) {
+  p = mat2(0.84, 0.54, -0.54, 0.84) * p;
+  return noise(p) * 0.68 + noise(mat2(0.6, 1.9, -1.9, 0.6) * p + 5.1) * 0.32;
+}
+// Around the vial without a seam: two looks at the noise, mixed where one would wrap.
+float around(float turn, float y, vec2 scale) {
+  float a = turn * 6.0;
+  return mix(turned(vec2(a, y) * scale), turned(vec2(a - 6.0, y) * scale), smoothstep(4.5, 6.0, a));
+}
+// Blood that ran down the outside: how thick it is here.
+float runs(float turn, float y, float top) {
+  float best = 0.0;
+  for (int k = 0; k < 2; k++) {
+    float count = k == 0 ? 13.0 : 29.0;
+    float n = turn * count + (around(turn, y, vec2(2.0, 1.6)) - 0.5) * 0.55;
+    vec4 r = random(vec2(mod(floor(n), count), 90.0 + float(k)));
+    float end = top - (k == 0 ? 0.25 + r.g * 3.0 : 0.1 + r.g * r.g * 1.8);
+    float x = abs(fract(n) - 0.5 + (r.b - 0.5) * 0.3);
+    float width = mix(0.10, 0.30, r.a) * (0.75 + 0.45 * noise(vec2(r.b * 200.0, y * 3.0)));
+    // Thin above, with a bead at the end of each.
+    float up = (y - end) * 11.0, bead = width * 0.62;
+    width *= 0.45 + 0.25 * smoothstep(0.0, 14.0, up);
+    float line = (1.0 - x / width) * step(0.0, up);
+    float ball = 1.0 - length(vec2(x / bead, up * (up < 0.0 ? 0.9 : 0.28)));
+    float run = smoothstep(0.0, 0.75, max(line, ball));
+    best = max(best, run * step(k == 0 ? 0.20 : 0.45, r.r));
+  }
+  return best;
+}
+"#
+
+pub const BLOOD_SKIN: str = r#"
+rough = 0.16; coat = 1.0; coatRough = 0.08;
+float thin = pow(1.0 - abs(dot(normalize(vNormal), normalize(uEye - vWorld))), 2.5);
+color.rgb = mix(vec3(0.13, 0.0012, 0.0016), vec3(0.60, 0.014, 0.010), thin);
+color.rgb *= 0.7 + 0.6 * around(turn, vAt.y, vec2(1.3, 0.6));
+"#
+
+/// What the blood left on the glass where it once stood higher.
+const TIDE_SKIN: str = r#"
+color.rgb = vec3(0.13, 0.002, 0.002); rough = 0.25;
+"#
+
+/// Dust, fingers and dried blood on the outside.
+pub const GRIME_SKIN: str = r#"
+coat = 0.3; coatRough = 0.15;
+float fine = around(turn, vAt.y, vec2(24.0, 19.0)), finer = around(turn, vAt.y, vec2(61.0, 47.0));
+float cloud = around(turn, vAt.y, vec2(1.7, 1.3)) * 0.42 + around(turn, vAt.y, vec2(4.6, 3.8)) * 0.30 + around(turn, vAt.y, vec2(11.0, 8.0)) * 0.16 + fine * 0.12;
+float low = smoothstep(1.0, 0.0, vAt.y), high = smoothstep(1.7, 2.4, vAt.y);
+float dust = smoothstep(0.50, 0.62, cloud + low * 0.20 + high * 0.10) * (0.45 + 0.75 * fine * finer * 2.0);
+dust = max(dust, 0.10 * finer);
+// Somebody held it: a few prints wiped through the dust.
+for (int k = 0; k < 3; k++) {
+  vec2 at = vec2(0.17 + float(k) * 0.018, 0.72 + float(k) * 0.27);
+  vec2 d = vec2((turn - at.x) * 4.6, vAt.y - at.y) * mat2(0.95, 0.3, -0.3, 0.95);
+  float l = length(d * vec2(1.0, 0.72));
+  float ridge = 0.5 + 0.5 * sin(l * 210.0 + around(turn, vAt.y, vec2(9.0, 9.0)) * 7.0);
+  float print = smoothstep(0.115, 0.095, l);
+  dust = mix(dust, dust * 0.4 + 0.22 * ridge, print);
+}
+float scratch = smoothstep(0.985, 1.0, noise(vec2(vAt.y * 34.0 + turn * 90.0, turn * 9.0)));
+float wet = runs(turn, vAt.y, 2.62);
+// Spatter that dried where it hit.
+float specks = 0.0;
+for (int k = 0; k < 2; k++) {
+  float s = k == 0 ? 7.0 : 17.0;
+  vec2 g = vec2(turn * 4.65, vAt.y) * s;
+  vec4 r = random(vec2(mod(floor(g.x), floor(4.65 * s)), floor(g.y)) + 130.0);
+  specks = max(specks, smoothstep(0.0, 0.05, mix(0.03, 0.26, r.z * r.z) * step(0.62, r.w) - length(fract(g) - 0.5 - (r.xy - 0.5) * 0.5)));
+}
+float old = smoothstep(0.54, 0.62, around(turn, vAt.y * 0.8 + 20.0, vec2(3.0, 2.0)) * 0.7 + fine * 0.3 + low * 0.16) * 0.85;
+old = max(old, specks);
+vec3 dirt = mix(vec3(0.060, 0.047, 0.030), vec3(0.018, 0.013, 0.008), around(turn, vAt.y, vec2(7.0, 5.0)));
+color.rgb = mix(dirt, vec3(0.030, 0.0020, 0.0014), old);
+color.a = clamp(max(dust * 0.72, old * 0.92) + scratch * 0.1, 0.0, 1.0);
+color.rgb = mix(color.rgb, vec3(0.055, 0.0006, 0.0008), wet);
+color.a = max(color.a, smoothstep(0.0, 0.5, wet) * 0.97);
+rough = mix(mix(0.9, 0.4, old), 0.13, wet);
+bump = wet * 0.018 + dust * 0.003 + specks * 0.004;
+"#
+
+/// The cap: steel that was black, then rusted, then bled on.
+pub const CAP_SKIN: str = r#"
+coat = 0.35; coatRough = 0.25;
+float r1 = around(turn, vAt.y, vec2(4.0, 5.0)), r2 = around(turn, vAt.y, vec2(15.0, 13.0)), r3 = noise(vAt.xz * 11.0);
+float rust = smoothstep(0.42, 0.66, r1 * 0.55 + r2 * 0.3 + r3 * 0.25);
+float crimp = sin(turn * 6.28319 * 44.0) * smoothstep(2.74, 2.60, vAt.y);
+color.rgb = mix(vec3(0.045, 0.042, 0.043), mix(vec3(0.085, 0.030, 0.011), vec3(0.022, 0.010, 0.006), r2), rust);
+metal = 1.0 - rust * 0.9;
+rough = mix(0.34 + r2 * 0.2, 0.92, rust);
+float wet = runs(turn, vAt.y, 3.2) * step(0.5, length(vAt.xz)) + smoothstep(0.52, 0.60, noise(vAt.xz * 5.0 + 8.0)) * step(2.9, vAt.y);
+wet = clamp(wet, 0.0, 1.0);
+color.rgb = mix(color.rgb, vec3(0.055, 0.0006, 0.0008), wet);
+metal = mix(metal, 0.0, wet);
+rough = mix(rough, 0.12, wet);
+bump = crimp * 0.006 + rust * r2 * 0.010 + wet * 0.014;
+"#
+
+pub const STOPPER_SKIN: str = r#"
+color.rgb = linear(vec3(12.0, 4.0, 4.0)); rough = 0.7;
+"#
+
+pub const DROP_SKIN: str = r#"
+color.rgb = linear(vec3(58.0, 1.0, 3.0)); rough = 0.1; coat = 1.0; coatRough = 0.0;
+"#
+
+pub const GLASS_SKIN: str = r#"
+color.rgb = linear(vec3(201.0, 208.0, 196.0)); rough = 0.06;
+"#
+
+/// In the floor the glass may be simpler.
+pub const PLAIN_SKIN: str = r#"
+color = vec4(linear(vec3(10.0, 11.0, 10.0)), 0.25); rough = 0.1;
+"#

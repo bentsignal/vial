@@ -29,7 +29,7 @@ This repository is public. Keep names, machine paths and keys out of it.
 | `recorder` | `Vial.exe`: always running; captures, encodes, saves, and sits by the clock |
 | `library` | `VialLibrary.exe`: the window |
 | `streamdeck` | `VialDeck.exe` and the manifest: the Stream Deck plugin |
-| `site` | [vial.bentsignal.com](https://vial.bentsignal.com): one page, one scene |
+| `site` | [vial.bentsignal.com](https://vial.bentsignal.com): one page, one scene. The scene is Blood too (`site/room`, WebAssembly and WebGL2), a project of its own; `site/public` is what is served |
 
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
@@ -48,6 +48,8 @@ next start if Vial was killed. Unlike a clip's, its `moov` is last.
   Without the second step the program has a console and no icon.
 - Icons: `tools/vial.py` renders `assets/render/*.png` in Blender (`scene`, `cutout`, `lens`, at 1024), then
   `python tools/icon.py` cuts every icon from them. Sounds: `python tools/sound.py`, which names its CC0 sources.
+- The site: `bash site/build.sh`, serve `site/public`, look, then `vercel deploy --prod` in `site`. `/?still` draws one moment
+  without the words.
 - Built with Blood 0.0.19. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
 
 ## Trying it out

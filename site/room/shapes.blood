@@ -1,0 +1,182 @@
+namespace room
+//! Points, matrices, and the shape the app's icon has (tools/vial.py).
+
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+fn V3.minus(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+fn V3.unit(a: V3) -> V3 {
+    let k = 1.0 / a.dot(a).sqrt()
+    v3(a.x * k, a.y * k, a.z * k)
+}
+
+/// What a camera at `eye` sees whose sides point these ways. Matrices are column by column, as WebGL has them.
+fn view(eye: V3, right: V3, up: V3, back: V3) -> [f32; 16] {
+    [
+        right.x, up.x, back.x, 0.0,
+        right.y, up.y, back.y, 0.0,
+        right.z, up.z, back.z, 0.0,
+        0.0 - right.dot(eye), 0.0 - up.dot(eye), 0.0 - back.dot(eye), 1.0,
+    ]
+}
+
+fn look(eye: V3, at: V3, up: V3) -> [f32; 16] {
+    let back = eye.minus(at).unit()
+    let right = up.cross(back).unit()
+    view(eye, right, back.cross(right), back)
+}
+
+/// `x` and `y` are half the width and height of what is seen at distance 1, `right` and `up` how far off
+/// the middle of the picture the middle of the view is, in half pictures.
+fn lens(x: f32, y: f32, right: f32, up: f32, near: f32, far: f32) -> [f32; 16] {
+    [
+        1.0 / x, 0.0, 0.0, 0.0,
+        0.0, 1.0 / y, 0.0, 0.0,
+        0.0 - right, 0.0 - up, (far + near) / (near - far), -1.0,
+        0.0, 0.0, 2.0 * far * near / (near - far), 0.0,
+    ]
+}
+
+fn times(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for c in 0..4 {
+        for r in 0..4 {
+            for k in 0..4 { out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k] }
+        }
+    }
+    out
+}
+
+/// Some triangles of all that there are.
+@derive(Copy)
+pub struct Shape { first: i32, count: i32 }
+
+/// Every shape in the room, one after the other.
+struct Shapes { corners: Vec<f32> = [], triangles: Vec<u32> = [] }
+
+fn Shapes.corner(mut s: Shapes, at: V3, normal: V3) {
+    for x in [at.x, at.y, at.z, normal.x, normal.y, normal.z] { s.corners.push(x) }
+}
+
+fn Shapes.here(s: Shapes) -> u32 { (s.corners.len() / 6).to_u32() }
+
+/// A rectangle around `middle`. Its normals say where on it a corner is.
+fn Shapes.sheet(mut s: Shapes, middle: V3, right: V3, up: V3) -> Shape {
+    let first = s.triangles.len().to_i32()
+    let base = s.here()
+    let corners: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for (x, y) in corners {
+        s.corner(v3(middle.x + right.x * x + up.x * y, middle.y + right.y * x + up.y * y, middle.z + right.z * x + up.z * y), v3(x, y, 0.0))
+    }
+    for i in [0u32, 1, 2, 0, 2, 3] { s.triangles.push(base + i) }
+    Shape { first: first, count: 6 }
+}
+
+/// A corner of a profile: how far from the middle, how high, and how round.
+@derive(Copy)
+pub struct Bend { r: f32, y: f32, round: f32 = 0.0 }
+
+fn b(r: f32, y: f32, round: f32) -> Bend { Bend { r: r, y: y, round: round } }
+
+/// Rounds the corners of a profile.
+fn rounded(points: [Bend]) -> Vec<Bend> {
+    let out: Vec<Bend> = []
+    for i in 0..points.len() {
+        let p = points[i]
+        if p.round == 0.0 || i == 0 || i == points.len() - 1 {
+            out.push(p)
+            continue
+        }
+        // No further than halfway to the next corner on either side.
+        let k = std.f32.min(p.round, 0.49 * std.f32.min(p.away(points[i - 1]), p.away(points[i + 1])))
+        let from = p.toward(points[i - 1], k)
+        let to = p.toward(points[i + 1], k)
+        for s in 0..=8 {
+            let t = s.to_f32() / 8.0
+            let u = 1.0 - t
+            out.push(b(from.r * u * u + p.r * 2.0 * t * u + to.r * t * t, from.y * u * u + p.y * 2.0 * t * u + to.y * t * t, 0.0))
+        }
+    }
+    out
+}
+
+fn Bend.away(p: Bend, q: Bend) -> f32 { ((q.r - p.r) * (q.r - p.r) + (q.y - p.y) * (q.y - p.y)).sqrt() }
+
+/// `far` from `p` on the way to `q`.
+fn Bend.toward(p: Bend, q: Bend, far: f32) -> Bend {
+    let k = far / p.away(q)
+    b(p.r + (q.r - p.r) * k, p.y + (q.y - p.y) * k, 0.0)
+}
+
+/// A profile turned around the middle.
+fn Shapes.turn(mut s: Shapes, profile: [Bend], around: u64) -> Shape {
+    let first = s.triangles.len().to_i32()
+    let base = s.here()
+    let line = rounded(profile)
+    let n = line.len()
+    // The normal of each piece of the line, and of each point the one between its pieces.
+    let normals: Vec<Bend> = []
+    let before = b(0.0, 0.0, 0.0)
+    for j in 0..n {
+        let now = if j + 1 < n { b(line[j + 1].y - line[j].y, line[j].r - line[j + 1].r, 0.0) } else { b(0.0, 0.0, 0.0) }
+        let r = now.r + before.r
+        let y = now.y + before.y
+        let long = std.f32.max((r * r + y * y).sqrt(), 0.000001)
+        normals.push(b(r / long, y / long, 0.0))
+        before = now
+    }
+    for i in 0..=around {
+        let (sin, cos) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / around.to_f32())
+        for j in 0..n {
+            s.corner(v3(line[j].r * sin, line[j].y, line[j].r * cos), v3(normals[j].r * sin, normals[j].y, normals[j].r * cos))
+        }
+    }
+    for i in 0..around {
+        for j in 0..n - 1 {
+            let a = base + (j + i * n).to_u32()
+            let next = a + n.to_u32()
+            for k in [a, next, a + 1, next + 1, a + 1, next] { s.triangles.push(k) }
+        }
+    }
+    Shape { first: first, count: s.triangles.len().to_i32() - first }
+}
+
+const R: f32 = 0.74
+const WALL: f32 = 0.07
+const SHOULDER: f32 = 2.1
+const NECK: f32 = 2.5
+const TOP: f32 = 2.82
+const LEVEL: f32 = 1.58
+const AROUND_IT: u64 = 128
+
+/// The parts of the vial.
+@derive(Copy)
+pub struct Vial { glass: Shape, blood: Shape, tide: Shape, grime: Shape, cap: Shape, stopper: Shape, under: Shape }
+
+fn Shapes.vial(mut s: Shapes) -> Vial {
+    let glass: Vec<Bend> = [
+        b(0.0, 0.05, 0.0), b(0.42, 0.05, 0.1), b(0.5, 0.0, 0.06), b(R, 0.0, 0.14), b(R, SHOULDER, 0.42),
+        b(0.38, NECK - 0.1, 0.2), b(0.38, NECK + 0.05, 0.05), b(0.49, NECK + 0.09, 0.05), b(0.49, TOP, 0.05), b(0.27, TOP, 0.0),
+    ]
+    // The dirt is on the outside.
+    let dirt: Vec<Bend> = []
+    for p in glass[1..9] { dirt.push(b(p.r + 0.004, std.f32.max(p.y, 0.004), p.round)) }
+    for p in [b(0.27, NECK - 0.1, 0.2), b(R - WALL, SHOULDER - 0.05, 0.4), b(R - WALL, 0.16, 0.2), b(0.0, 0.13, 0.0)] { glass.push(p) }
+    let grip = R - WALL + 0.004
+    let cap: [Bend; 9] = [
+        b(0.42, NECK + 0.07, 0.0), b(0.42, NECK + 0.03, 0.02), b(0.52, NECK + 0.045, 0.04), b(0.55, NECK + 0.12, 0.03), b(0.55, TOP + 0.1, 0.05),
+        b(0.47, TOP + 0.16, 0.05), b(0.2, TOP + 0.16, 0.02), b(0.18, TOP + 0.13, 0.01), b(0.0, TOP + 0.13, 0.0),
+    ]
+    Vial {
+        glass: s.turn(glass, AROUND_IT)
+        blood: s.turn([b(0.0, 0.135, 0.0), b(grip, 0.16, 0.2), b(grip, LEVEL + 0.07, 0.0), b(grip - 0.03, LEVEL + 0.03, 0.02), b(grip - 0.12, LEVEL, 0.06), b(0.0, LEVEL - 0.005, 0.0)], AROUND_IT)
+        tide: s.turn([b(grip - 0.012, LEVEL, 0.0), b(grip - 0.012, LEVEL + 0.17, 0.0)], AROUND_IT)
+        grime: s.turn(dirt, AROUND_IT)
+        cap: s.turn(cap, AROUND_IT)
+        stopper: s.turn([b(0.262, NECK - 0.06, 0.0), b(0.262, TOP + 0.02, 0.0), b(0.45, TOP + 0.02, 0.0)], AROUND_IT)
+        under: s.turn([b(0.0, NECK - 0.06, 0.0), b(0.262, NECK - 0.06, 0.0)], 48)
+    }
+}
