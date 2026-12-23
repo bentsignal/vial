@@ -23,6 +23,25 @@ pub fn window_program(hwnd: u64) -> str needs { Os } {
     if done == 0 { "" } else { narrow(name.view_of()) }
 }
 
+/// Whether the process still runs. One that Windows will not talk about counts as running.
+pub fn runs(pid: u32) -> bool needs { Os } {
+    let process = Api.open_process(0x1000, 0, pid)
+    // ERROR_INVALID_PARAMETER: there is no such process.
+    if process == 0 { return Api.last_error() != 87 }
+    let code: u32 = 0
+    let known = Api.exit_code(process, mut code) != 0
+    let _ = Api.close(process)
+    // STILL_ACTIVE
+    !known || code == 259
+}
+
+/// Puts a window above the others without taking the keyboard, which Windows gives to no program
+/// that asks for it from the background.
+pub fn raise(hwnd: u64) needs { Os } {
+    // HWND_TOPMOST and back; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    for after in [0xffff_ffff_ffff_ffffu64, 0xffff_ffff_ffff_fffeu64] { let _ = Api.place_window(hwnd, after, 0, 0, 0, 0, 0x13) }
+}
+
 pub fn window_title(hwnd: u64) -> str needs { Os } {
     let text = Vec.filled(256, 0u16)
     let _ = Api.window_text(hwnd, mut text.view_of_mut(), 256)

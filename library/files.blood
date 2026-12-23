@@ -10,10 +10,16 @@ pub struct Item {
     /// When it was saved, in nanoseconds since 1970.
     pub saved: i64
     pub seconds: f64
+    /// What happened in the game, and where it was.
+    pub marks: Vec<clip.Mark>
+    pub place: str
 }
 
-/// Everything in Vial's folder, newest first. Folders are one level deep, as Vial makes them.
-pub fn scan(folder: str) -> Vec<Item> needs { std.sys.Fs } {
+/// Everything in Vial's folder, newest first. Folders are one level deep, as Vial makes them. Files
+/// that are in `known` and have not changed are not opened again.
+pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
+    let before = Map.new<str, u64>()
+    for i in 0..known.len() { before.insert(known[i].path.clone(), i) }
     let out: Vec<Item> = []
     for d in entries(folder) {
         if !(d.kind is .Dir) { continue }
@@ -23,8 +29,10 @@ pub fn scan(folder: str) -> Vec<Item> needs { std.sys.Fs } {
             if !video && !low.ends_with(".png") { continue }
             let path = "${folder}\\${d.name}\\${f.name}"
             let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
-            let seconds = if video { length(path) } else { 0.0 }
-            out.push(Item { path, source: d.name.clone(), video, bytes: stat.len, saved: stat.modified.ns, seconds })
+            if before.get_cloned(path) is .Some(i) { if known[i].bytes == stat.len && known[i].saved == stat.modified.ns { out.push(known[i].clone()); continue } }
+            let item = Item { path, source: d.name.clone(), video, bytes: stat.len, saved: stat.modified.ns, seconds: 0.0, marks: [], place: "" }
+            if video { measure(mut item) }
+            out.push(move item)
         }
     }
     out.sort_by_key({ i => 0 - i.saved })
@@ -40,34 +48,40 @@ priv fn read_part(fd: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs 
     b.view_of().to_vec()
 }
 
-/// A video's length in seconds. Vial's files have it near the start.
-priv fn length(path: str) -> f64 needs { std.sys.Fs } {
+/// Finds a video's length in seconds and what happened in it. Vial's files have both near the start.
+priv fn measure(mut item: Item) needs { std.sys.Fs } {
     let head = try {
-        let fd = std.sys.Fs.open(path, .Read)?
+        let fd = std.sys.Fs.open(item.path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        read_part(fd, 0, 512)?
-    } catch { std.sys.IoError { .. } => return 0.0 }
-    let .Some(first) = clip.box_at(head, 0) else { return 0.0 }
-    let .Some(moov) = clip.box_at(head, first.2) else { return 0.0 }
+        read_part(fd, 0, 4096)?
+    } catch { std.sys.IoError { .. } => return }
+    let .Some(first) = clip.box_at(head, 0) else { return }
+    let .Some(moov) = clip.box_at(head, first.2) else { return }
     let at = first.2 + moov.1
-    let .Some(mvhd) = clip.box_at(head, at) else { return 0.0 }
-    if moov.0 != "moov" || mvhd.0 != "mvhd" || at + 28 > head.len() { return 0.0 }
+    let .Some(mvhd) = clip.box_at(head, at) else { return }
+    if moov.0 != "moov" || mvhd.0 != "mvhd" || at + 28 > head.len() { return }
     let rate = be32(head, at + 20)
-    if rate == 0 { 0.0 } else { be32(head, at + 24).to_f64() / rate.to_f64() }
+    if rate > 0 { item.seconds = be32(head, at + 24).to_f64() / rate.to_f64() }
+    let (marks, place) = clip.read_notes(head[at..head.len()])
+    item.marks = marks
+    item.place = place
 }
 
 priv fn be32(d: [u8], i: u64) -> u32 { d[i].to_u32() << 24 | d[i + 1].to_u32() << 16 | d[i + 2].to_u32() << 8 | d[i + 3].to_u32() }
 
-/// How much of a clip comes before its start: what an edit list hides. Media Foundation plays it
-/// anyway, so the player has to know.
-pub fn lead(path: str) -> f64 needs { std.sys.Fs } {
+/// What the player has to know: the picture's size, and how much of the clip comes before its start.
+/// An edit list hides that part, but Media Foundation plays it anyway.
+@derive(Copy) pub struct About { pub lead: f64 = 0.0, pub w: u32 = 0, pub h: u32 = 0 }
+
+pub fn about(path: str) -> About needs { std.sys.Fs } {
     let m = try {
         let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         clip.parse(read_moov(fd)?)?
-    } catch { std.sys.IoError { .. } | clip.BadMovie { .. } => return 0.0 }
-    if m.streams[0].chunks.len() == 0 { return 0.0 }
-    std.num.max(0.0 - m.streams[0].chunks[0].start.to_f64() / 10_000_000.0, 0.0)
+    } catch { std.sys.IoError { .. } | clip.BadMovie { .. } => return About {} }
+    let video = m.streams[0]
+    let lead = if video.chunks.len() == 0 { 0.0 } else { std.num.max(0.0 - video.chunks[0].start.to_f64() / 10_000_000.0, 0.0) }
+    About { lead, w: video.width, h: video.height }
 }
 
 /// The body of a clip's `moov` box, which describes all of it.

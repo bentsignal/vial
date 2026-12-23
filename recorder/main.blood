@@ -14,7 +14,7 @@ pub fn main() -> u8 {
         let first = if args.len() > 0 { args[0].clone() } else { "" }
         // The installer runs the program around installs and expects it to finish at once.
         if first.starts_with("--veloapp-") {
-            if first == "--veloapp-uninstall" { set_autostart(false) }
+            if first == "--veloapp-uninstall" { set_autostart(false); let _ = ask_games(false) }
             if first == "--veloapp-uninstall" || first == "--veloapp-obsolete" { let _ = win.ask(win.ASK_QUIT, 0, 0) }
             return 0
         }
@@ -89,7 +89,7 @@ priv fn stay_awake() needs { win.Os, std.Unsafe } {
     win.Api.mem_free(p)
 }
 
-priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsafe, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
     let _ = win.Api.co_initialize(0, 2)
     stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
@@ -100,19 +100,23 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         ring: std.sync.Mutex.new(clip.Ring {})
         page
         wake: win.Api.create_event(0, 0, 0, 0)
+        marks_wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
     if show_library { open_library("") }
-    scope(max_concurrency = 4) {
+    scope(max_concurrency = 5) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
         let save = fork { save_task(s) }
+        let marks = fork { marks_task(s) }
         messages(s, hwnd)
         s.control.with { mut c => c.quit = true }
         let _ = win.Api.set_event(s.wake)
+        wake_marks(s)
         video.join_ok()
         sound.join_ok()
         save.join_ok()
+        marks.join_ok()
     }
     let Shared { control, ring, .. } = move s
     let _ = control.into_inner()
@@ -146,7 +150,7 @@ priv fn hotkeys(s: Shared, hwnd: u64, all: Vec<clip.Hotkey>) needs { win.Os, std
 }
 
 /// Handles requests and the tray until it is time to quit.
-priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } {
+priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let tray = Tray.new(hwnd)
     tray.show("Vial is starting", true, true)
     let taskbar = win.Api.register_message(win.wide("TaskbarCreated").view_of()).to_u64()
@@ -154,6 +158,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
     let msg = win.zalloc(win.SIZEOF_MSG)
     let shown = ""
     let chimes = Chimes.new()
+    let played = Played {}
     hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() }))
     // Presses are answered at once, however busy the game keeps the processor.
     let _ = win.Api.thread_priority(win.Api.current_thread(), 2)
@@ -171,13 +176,16 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
                 let new = load_settings()
                 set_autostart(new.autostart)
                 hotkeys(s, hwnd, new.hotkeys)
-                s.control.with { mut c =>
+                let marks = s.control.with { mut c =>
+                    let marks = new.marks != c.settings.marks
                     // Only what changes the encoded video starts the recording again.
                     let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
                         && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
                     if !same { c.version += 1 }
                     c.settings = new.clone()
+                    marks
                 }
+                if marks { wake_marks(s) }
             }
             win.ASK_KEYS => {
                 hotkeys(s, hwnd, if l > 0 { [] } else { s.control.with({ mut c => c.settings.hotkeys.clone() }) })
@@ -218,6 +226,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
                     let failed = s.page.get(.State) == win.STATE_FAILED
                     let tip = if failed { "Vial: ${s.page.text(.Error)}" } else { "Vial is recording ${s.page.text(.Source)}" }
                     if tip != shown { tray.show(tip, !failed, false); shown = tip }
+                    if played.over(s) { open_library("--raise") }
                 }
                 let _ = win.Api.translate_message(msg)
                 let _ = win.Api.dispatch_message(msg)
@@ -225,6 +234,21 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
         }
     }
     tray.remove()
+}
+
+/// The game that was last recorded, and how many clips there were when it started.
+priv struct Played { game: u32 = 0, before: u64 = 0 }
+
+/// Whether the game was just closed, something was saved while it ran, and the user wants to see it.
+priv fn Played.over(mut p: Played, s: Shared) -> bool needs { win.Os, std.Unsafe } {
+    let (game, wanted) = s.control.with { mut c => (c.game, c.settings.open_after) }
+    let saved = s.page.get(.Saved)
+    let over = p.game != 0 && !win.runs(p.game)
+    let show = over && wanted && saved > p.before
+    if over { p.game = 0 }
+    // The video task may still name a game that is gone.
+    if game != 0 && game != p.game && win.runs(game) { p = Played { game, before: saved } }
+    show
 }
 
 /// Answers with a sound, then leaves the work to the save task.

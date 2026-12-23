@@ -19,6 +19,7 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - Deleting asks first and goes to the recycle bin.
+- The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
 - Look: dark, near-black red. The icon is a slim vial with a black cap, no drips, no bright light.
 
 | Folder | What it is |
@@ -28,9 +29,15 @@ This repository is public. Keep names, machine paths and keys out of it.
 | `recorder` | `Vial.exe`: always running; captures, encodes, saves, and sits by the clock |
 | `library` | `VialLibrary.exe`: the window |
 | `streamdeck` | `VialDeck.exe` and the manifest: the Stream Deck plugin |
+| `site` | [vial.bentsignal.com](https://vial.bentsignal.com): one page, one scene |
 
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
+
+Kills and deaths come from Counter-Strike's Game State Integration: the recorder puts
+`gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1 port 47625
+(`recorder/marks.blood`, `clip/marks.blood`). They are kept in the MP4 itself, in `moov/udta/vial`. To try it
+without the game, post reports like those in the tests to that port.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.

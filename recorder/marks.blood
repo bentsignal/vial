@@ -1,0 +1,97 @@
+/// The marks task: asks Counter-Strike to report kills and deaths, and listens. Without the game on
+/// this computer, or with the setting off, it only waits.
+namespace recorder
+
+/// Where Steam's libraries have the `cfg` folders of games that report.
+priv const REPORTING: [str; 2] = ["Counter-Strike Global Offensive\\game\\csgo\\cfg", "csgo legacy\\csgo\\cfg"]
+/// The game looks for files that start like this.
+priv const REQUEST: str = "gamestate_integration_vial.cfg"
+
+pub fn marks_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
+    while !quitting(s) {
+        let on = s.control.with { mut c => c.settings.marks }
+        if ask_games(on) && on {
+            // False when another program has the port.
+            if try { hear_games(s)?; true } catch { std.sys.IoError { .. } => false } { continue }
+        }
+        // Until the settings change, or a game was installed meanwhile.
+        let _ = win.Api.wait(s.marks_wake, 600_000)
+    }
+}
+
+/// Puts the file that asks for reports in each game's folder, or takes it away. True when there is
+/// such a game. A game reads it when it starts.
+pub fn ask_games(on: bool) -> bool needs { win.Os, std.sys.Fs } {
+    let steam = win.registry_text("Software\\Valve\\Steam", "SteamPath")
+    if steam.len() == 0 { return false }
+    let list = try { std.sys.Fs.read_text("${steam}\\steamapps\\libraryfolders.vdf")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return false }
+    let found = false
+    for library in clip.steam_libraries(list) {
+        for game in REPORTING {
+            let dir = "${library}\\steamapps\\common\\${game}"
+            let path = "${dir}\\${REQUEST}"
+            let _ = try {
+                if std.sys.Fs.exists(dir)? {
+                    found = true
+                    let there = std.sys.Fs.exists(path)?
+                    let same = there && (try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }) == clip.report_config()
+                    if on && !same { let bytes: Vec<u8> = []; bytes.push_str(clip.report_config()); std.sys.Fs.write(path, bytes)? }
+                    if !on && there { std.sys.Fs.remove(path)? }
+                }
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    found
+}
+
+/// Only this computer can reach it.
+priv fn address() -> std.sys.SocketAddr { .V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port: clip.REPORT_PORT } }
+
+/// Listens until the setting is turned off or the recorder quits.
+priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoError } {
+    let door = std.sys.Net.listen(address(), std.sys.ListenOptions {})?
+    defer close(move door)
+    s.control.with { mut c => c.hearing = true }
+    defer s.control.with { mut c => c.hearing = false }
+    let game = clip.Match {}
+    loop {
+        let caller = std.sys.Net.accept_nonblocking(door)?
+        let at = win.now()
+        defer close(move caller)
+        if s.control.with({ mut c => c.quit || !c.settings.marks }) { return }
+        let .Some(text) = report(caller) else { continue }
+        let news = game.hear(text, at)
+        s.control.with { mut c =>
+            c.place = game.place.clone()
+            c.heard = at
+            for m in news { c.marks.push(m) }
+            c.marks.retain({ m => at - m.at < 900 * clip.SECOND })
+        }
+    }
+}
+
+priv fn close(move fd: std.os.Fd) needs { std.sys.Net } { let _ = try { std.sys.Net.close(move fd)?; true } catch { std.sys.IoError { .. } => false } }
+
+/// Reads one report and answers it. Nothing when it does not arrive within a second.
+priv fn report(caller: std.os.Fd) -> Option<str> needs { win.Os, std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    let start = win.now()
+    loop {
+        let n = try { std.sys.Net.recv_upto(caller, mut got, 65_536)? } catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0xffff_ffff } else { return .None } }
+        if n == 0 || got.len() > 1_000_000 || win.now() - start > clip.SECOND { return .None }
+        if n == 0xffff_ffff { win.Api.sleep(1); continue }
+        if clip.request_body(got.view_of()) is .Some(text) {
+            let _ = try { std.sys.Net.send(caller, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?; true } catch { std.sys.IoError { .. } => false }
+            return .Some(text)
+        }
+    }
+}
+
+/// Makes the task look at the settings again, also while it waits for the game.
+pub fn wake_marks(s: Shared) needs { win.Os, std.sys.Net } {
+    let _ = win.Api.set_event(s.marks_wake)
+    if !s.control.with({ mut c => c.hearing }) { return }
+    if try { Option<std.os.Fd>.Some(std.sys.Net.connect(address(), .None)?) } catch { std.sys.IoError { .. } => .None } is .Some(fd) { close(move fd) }
+}

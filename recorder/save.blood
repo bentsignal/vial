@@ -67,6 +67,10 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
     let tries: u32 = 0
     while tries < 40 && !s.ring.with({ mut r => r.reached(at) }) { win.Api.sleep(25); tries += 1 }
 
+    let (marks, place) = s.control.with { mut c =>
+        // The game says something at least every half minute while it is played.
+        (c.marks.clone(), if c.source != "Desktop" && at - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" })
+    }
     let movie = s.ring.with { mut r =>
         let from = at - seconds.to_i64() * clip.SECOND
         let (video, _) = r.video.covering(from)
@@ -78,6 +82,8 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
         if !r.audio.blocks.is_empty() { m.streams.push(clip.Stream { media: .Audio, config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) }) }
         move m
     }
+    movie.marks = move marks
+    movie.place = move place
     let from = movie.from
     let done = try { Result<str, str>.Ok(write_clip(s, (move movie).cut(from, at))?) } catch {
         SaveError { why } => .Err(why)

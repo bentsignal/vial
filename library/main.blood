@@ -12,25 +12,31 @@ pub fn main() -> u8 {
         let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialLibrary").view_of())
         let args = std.os.args()
         let update = args.len() > 0 && args[0] == "--update"
+        // A game was closed: the window comes up over what is there.
+        let raise = args.len() > 0 && args[0] == "--raise"
         if win.Api.last_error() == 183 {
             let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
             if update { let _ = win.Api.set_prop(hwnd, win.wide(UPDATE).view_of(), 1) }
             if win.Api.is_iconic(hwnd) != 0 { let _ = win.Api.show_window(hwnd, 9) }
             let _ = win.Api.set_foreground(hwnd)
+            if raise { win.raise(hwnd) }
             return 0
         }
-        run(update)
+        run(update, raise)
     } }
 }
 
-priv fn run(update: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
-    let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0) }
+priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+    let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0) }
     let code: u8 = 0
-    scope(max_concurrency = 2) {
+    // PAINTERS and two.
+    scope(max_concurrency = 6) {
         let worker = fork { work(d) }
-        code = window(d, update)
+        let painters = [fork { paint(d) } for _ in 0..PAINTERS]
+        code = window(d, update, raise)
         d.quit()
         worker.join_ok()
+        for p in move painters { p.join_ok() }
     }
     let Desk { inbox, .. } = move d
     let _ = inbox.into_inner()
@@ -38,7 +44,7 @@ priv fn run(update: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, s
 }
 
 /// Shows the window until it is closed.
-priv fn window(d: Desk, update: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn window(d: Desk, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     // The folder picker and the shell want a single-threaded apartment.
     let _ = win.Api.co_initialize(0, 2)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -54,11 +60,12 @@ priv fn window(d: Desk, update: bool) -> u8 needs { win.Os, Wheel, win.Notify, s
     s.waiting = 1
     s.now = win.now()
     if update { s.update_now(d) } else { d.add(.Check { asked: false }) }
-    // The clip under the pointer when the window was last drawn.
-    let pointed = Option<u64>.None
+    // Windows' own icons, for those the toolkit does not have.
+    r.font(ICONS, "Segoe MDL2 Assets")
+    let seen = Seen {}
     while !s.quitting {
         r.set_idle_wait_ms(s.patience())
-        let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => pointed = draw(s, mut v) }, { mut s, move msg, mut _cmds => s.messages.push(msg) })
+        let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => seen = draw(s, mut v) }, { mut s, move msg, mut _cmds => s.messages.push(msg) })
         if !on { break }
         if s.host == 0 {
             s.host = r.window_handle(ui.app.MAIN)
@@ -66,9 +73,11 @@ priv fn window(d: Desk, update: bool) -> u8 needs { win.Os, Wheel, win.Notify, s
             win.set_window_icon(hwnd)
             s.window = hwnd
             watch_mouse(hwnd)
+            if raise { win.raise(hwnd) }
         }
+        s.seen = seen
         for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }
-        if right_click(s.window) is .Some(at) { s.open_menu(pointed, at.0, at.1) }
+        if right_click(s.window) is .Some(at) { s.open_menu(seen.pointed, at.0, at.1) }
         s.tick(d)
         if s.dirty { r.invalidate(ui.app.MAIN); s.dirty = false }
     }

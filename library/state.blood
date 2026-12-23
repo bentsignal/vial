@@ -5,7 +5,9 @@ namespace library
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }
+    /// Low, medium, high, or 3 to choose everything.
+    Quality { v: u32 }
+    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart,
     /// What a hotkey does: the length of a clip, or 0 for a screenshot.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -22,9 +24,18 @@ pub enum Msg {
     SelectAll
     SelectNone
     CloseMenu
-    More
+    /// Moves the list of clips down, or up.
+    Scroll { by: f32 }
+    /// The list's bar was pressed, and dragged, this far down.
+    Grab { y: f32 }
+    Drag { y: f32 }
     Play
     Seek { at: f32 }
+    /// Plays from this second.
+    Jump { at: f32 }
+    /// How loud clips play here, in percent.
+    Volume { v: u32 }
+    Mute
     Nudge { by: f32 }
     From { at: f32 }
     To { at: f32 }
@@ -90,7 +101,13 @@ pub struct State {
     pub page: Page = .Clips
     pub items: Vec<Item> = []
     pub scanned: bool = false
-    pub shown: u64 = 48
+    /// How far down the list of clips is.
+    pub scroll: f32 = 0.0
+    /// Where on its grip the list's bar is held.
+    pub held: f32 = 0.0
+    pub seen: Seen = Seen {}
+    /// The clips that thumbnails were last asked for.
+    pub asked: Option<(u64, u64)> = .None
     pub thumbs: Vec<Thumb> = []
     pub open: Option<Opened> = .None
     /// The paths of the selected clips, in the order they were picked.
@@ -99,6 +116,10 @@ pub struct State {
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
+    /// Whether the settings show every choice about quality.
+    pub custom: bool = false
+    /// The volume that `Mute` goes back to.
+    pub loud: u32 = 100
     pub cuts: Vec<Cut> = []
     /// Whether `cuts` has changed since it was saved.
     pub cut_changed: bool = false
@@ -111,9 +132,10 @@ pub struct State {
     pub screen_h: u32 = 1080
     pub microphones: Vec<win.Microphone> = []
     pub listened: i64 = 0
-    /// When a volume that was changed is saved and played, or 0. Dragging changes it many times.
+    /// When a volume that was changed is saved, or 0. Dragging changes it many times.
     pub settle: i64 = 0
-    pub settle_screenshot: bool = false
+    /// The sound to play then: 0 for a clip's, 1 for a screenshot's.
+    pub settle_sound: Option<u64> = .None
     pub recorder: Recorder = Recorder {}
     pub saved: u64 = 0
     /// Seconds between local time and UTC, for the clock on each clip.
@@ -134,6 +156,8 @@ pub struct State {
     pub pixels: Vec<u8> = []
     /// Jobs the worker has not answered yet.
     pub waiting: u64 = 0
+    /// Whether thumbnails are being made.
+    pub pictures: bool = false
     /// What was pressed since the last turn.
     pub messages: Vec<Msg> = []
     /// Whether the window must be drawn again.
@@ -145,8 +169,8 @@ const PREVIEW_W: u32 = 1280
 /// The window property that asks for an update.
 pub const UPDATE: str = "VialUpdate"
 const PREVIEW_H: u32 = 720
-/// Windows keeps at most 256 pictures for a window; some are for other things.
-pub const MOST_SHOWN: u64 = 240
+/// How many thumbnails are kept. Windows keeps at most 256 pictures for a window.
+priv const KEPT: u64 = 120
 
 pub fn settings_path() -> str needs { win.Os, std.Unsafe } { "${win.known_folder(win.FOLDER_ROAMING)}\\Vial\\settings.json" }
 
@@ -222,8 +246,17 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .SelectNone => s.selected = []
         .CloseMenu => {}
         .Open(index) => if index < s.items.len() { s.open_clip(d, index) }
-        .More => s.shown = std.num.min(s.shown + 48, MOST_SHOWN)
-        .Play | .Seek { .. } | .Nudge { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Scroll(by) => s.scroll = std.num.clamp(s.scroll + by, 0.0, s.seen.most)
+        .Grab(y) => {
+            let (from, to) = s.seen.grip(s.scroll)
+            // Beside the grip: it comes to the pointer.
+            s.held = if y >= from && y <= to { y - from } else { (to - from) / 2.0 }
+            s.scroll = s.seen.scroll_at(y - s.held)
+        }
+        .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
+        .Volume(v) => s.set_volume(v)
+        .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
+        .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
@@ -255,6 +288,12 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Set(change) => {
             match change {
+                .Quality(v) => {
+                    s.custom = v > 2
+                    s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
+                }
+                .Marks => s.settings.marks = !s.settings.marks
+                .OpenAfter => s.settings.open_after = !s.settings.open_after
                 .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
@@ -262,10 +301,10 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Hevc(v) => s.settings.hevc = v
                 .Sound => s.settings.sound = !s.settings.sound
                 .Microphone => s.settings.microphone = !s.settings.microphone
-                .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(false); return }
-                .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(true); return }
-                .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(false); return }
-                .ScreenshotVolume(v) => { s.settings.screenshot_volume = v; s.settle_soon(true); return }
+                .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
+                .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
+                .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(.Some(0)); return }
+                .ScreenshotVolume(v) => { s.settings.screenshot_volume = v; s.settle_soon(.Some(1)); return }
                 .Autostart => s.settings.autostart = !s.settings.autostart
                 .Display(v) => s.settings.display = v
                 .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
@@ -364,18 +403,27 @@ priv fn State.choose(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     }
 }
 
-priv fn State.settle_soon(mut s: State, screenshot: bool) needs { win.Os } {
+priv fn State.settle_soon(mut s: State, sound: Option<u64>) needs { win.Os } {
     s.settle = win.now() + clip.SECOND / 4
-    s.settle_screenshot = screenshot
+    s.settle_sound = sound
 }
 
-/// Saves a volume that was changed, and plays it: the recorder has the sounds, and plays them
-/// only if they are on.
+priv fn State.set_volume(mut s: State, v: u32) needs { win.Os, std.Unsafe } {
+    s.settings.player_volume = v
+    s.with_open { mut o => if o.player is .Some(p) { p.volume(loudness(v)) } }
+    s.settle_soon(.None)
+}
+
+/// From percent to what the player takes. Ears hear steps of the square as even.
+priv fn loudness(percent: u32) -> f64 { percent.to_f64() * percent.to_f64() / 10_000.0 }
+
+/// Saves a volume that was changed. A sound's is played: the recorder has the sounds, and plays
+/// them only if they are on.
 pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     if s.settle == 0 { return }
     s.settle = 0
     s.save_settings()
-    let _ = win.ask(win.ASK_SOUND, 0, if s.settle_screenshot { 1 } else { 0 })
+    if s.settle_sound is .Some(which) { let _ = win.ask(win.ASK_SOUND, 0, which) }
 }
 
 priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -404,6 +452,7 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 4 } }
+    if s.pictures { return 15 }
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
 }
 
@@ -423,10 +472,12 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
             s.listen()
         }
     }
-    let (done, fetched) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched) }
+    let (done, fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0) }
+    s.pictures = pictures
     if fetched != s.fetched || done.len() > 0 { s.dirty = true }
     s.fetched = fetched
     for r in move done { s.take(d, move r) }
+    if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     s.with_open { mut o => step(mut o) }
     s.new_picture()
 }
@@ -458,7 +509,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
 
 /// Uses what the worker finished.
 priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    if s.waiting > 0 { s.waiting -= 1 }
+    if s.waiting > 0 && !(done is .Thumb { .. }) { s.waiting -= 1 }
     match move done {
         .Items(items) => {
             // A menu is about a place in the list, which may have moved.
@@ -474,23 +525,25 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 for c in s.cuts { if s.items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
                 if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
             }
-            // Forget the thumbnails of files that are gone, and ask for the new ones.
+            // Forget the thumbnails of files that are gone, and of those that had none: they may now.
             let keep: Vec<Thumb> = []
             for t in s.thumbs {
-                if s.items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { let _ = ui.WindowHost.release_image(s.host, t.image.raw.to_u64()) }
+                if !t.image.is_none() && s.items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
             }
             s.thumbs = keep
-            s.want_thumbs(d)
+            s.asked = .None
         }
         .Thumb { path, picture } => {
-            for i in 0..s.thumbs.len() {
-                if s.thumbs[i].path != path { continue }
-                if picture is .Some(p) {
-                    s.thumbs[i].image = ui.ImageId { raw: ui.WindowHost.image(s.host, 0, p.rgba.view_of(), p.w.to_u64(), p.h.to_u64()).to_u32() }
-                    s.thumbs[i].w = p.w
-                    s.thumbs[i].h = p.h
-                }
+            let left: Vec<Thumb> = []
+            for t in s.thumbs { if t.path == path { s.forget(t) } else { left.push(t.clone()) } }
+            let t = Thumb { path }
+            if picture is .Some(p) {
+                t.image = ui.ImageId { raw: ui.WindowHost.image(s.host, 0, p.rgba.view_of(), p.w.to_u64(), p.h.to_u64()).to_u32() }
+                t.w = p.w
+                t.h = p.h
             }
+            left.push(move t)
+            s.thumbs = left
         }
         .View { path, picture } => {
             let host = s.host
@@ -514,15 +567,30 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
     }
 }
 
-/// Asks for thumbnails of the clips on show that have none.
-pub fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os } {
-    for i in 0..std.num.min(s.shown, s.items.len()) {
-        let path = s.items[i].path.clone()
-        if s.thumbs.any({ t => t.path == path }) { continue }
-        s.thumbs.push(Thumb { path: path.clone() })
-        d.add(.Thumb { path })
-        s.waiting += 1
+priv fn State.forget(s: State, t: Thumb) needs { ui.WindowHost } { if !t.image.is_none() { let _ = ui.WindowHost.release_image(s.host, t.image.raw.to_u64()) } }
+
+/// Asks for the thumbnails that are missing: of the clips on show first, then of a page below and
+/// above, so they are there when the user gets to them. What was asked before and is no longer
+/// near is dropped.
+priv fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os, ui.WindowHost } {
+    s.asked = .Some((s.seen.first, s.seen.end))
+    let end = std.num.min(s.seen.end, s.items.len())
+    let first = std.num.min(s.seen.first, end)
+    if first == end { return }
+    let extra = std.num.min(end - first, if end - first < KEPT { (KEPT - (end - first)) / 2 } else { 0 })
+    let from = first - std.num.min(first, extra)
+    let near: Vec<str> = []
+    for i in first..std.num.min(end + extra, s.items.len()) { near.push(s.items[i].path.clone()) }
+    for i in from..first { near.push(s.items[first + from - 1 - i].path.clone()) }
+    let wanted: Vec<str> = []
+    for p in near { if !s.thumbs.any({ t => t.path == p }) { wanted.push(p.clone()) } }
+    if s.thumbs.len() + wanted.len() > KEPT {
+        let keep: Vec<Thumb> = []
+        for t in s.thumbs { if near.any({ p => p == t.path }) { keep.push(t.clone()) } else { s.forget(t) } }
+        s.thumbs = keep
     }
+    if wanted.len() > 0 { s.pictures = true }
+    d.want(wanted)
 }
 
 priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
@@ -531,12 +599,15 @@ priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.N
     let o = Opened { to: item.seconds, item: item.clone() }
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
     if item.video {
-        // The thumbnail has the clip's shape. Decoding to the preview's size saves copying 4K.
+        let m = about(item.path)
+        o.lead = m.lead
+        // The thumbnail of a file that Vial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
+        if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }
+        // Decoding to the preview's size saves copying 4K.
         let (w, h) = fit(o.w, o.h, PREVIEW_W, PREVIEW_H)
         o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
-        o.lead = lead(item.path)
-        if o.player is .Some(p) { p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
+        if o.player is .Some(p) { p.volume(loudness(s.settings.player_volume)); p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
     } else { d.add(.View { path: item.path.clone() }); s.waiting += 1 }
     s.open = .Some(move o)
     s.page = .Clip
@@ -570,7 +641,7 @@ priv fn step(mut o: Opened) needs { win.Os, std.Unsafe } {
         if p.broken() { o.broken = true; o.playing = false; return }
         if !p.ready() { return }
         // Media Foundation measures the file itself; trust it over nothing.
-        if o.to <= 0.0 { o.to = p.length() - o.lead }
+        if o.to <= 0.0 { o.to = p.length() - o.lead; o.item.seconds = o.to }
         if o.playing {
             o.at = std.num.max(p.at() - o.lead, 0.0)
             if o.at >= o.to - 0.01 || p.ended() { o.at = o.from; p.seek(o.from + o.lead); p.play(true) }
@@ -611,6 +682,7 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         match msg {
             .Play => o.playing = !o.playing
             .Seek(at) => goto = .Some(at.to_f64() * length)
+            .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
             .Nudge(by) => goto = .Some(o.at + by.to_f64())
             .From(at) => { o.from = std.num.clamp(at.to_f64() * length, 0.0, o.to - least); goto = .Some(o.from) }
             .To(at) => { o.to = std.num.clamp(at.to_f64() * length, o.from + least, length); goto = .Some(o.to); o.playing = false }

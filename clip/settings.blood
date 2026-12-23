@@ -9,7 +9,7 @@ pub struct Settings {
     pub height: u32 = 1080
     pub fps: u32 = 60
     /// Megabits per second at most; still pictures use far less.
-    pub mbps: u32 = 20
+    pub mbps: u32 = 15
     pub hevc: bool = false
     pub sound: bool = true
     pub microphone: bool = false
@@ -28,6 +28,29 @@ pub struct Settings {
     /// Up to 0.1.2, one switch for both sounds. `read` carries it over.
     pub chime: bool = true
     pub autostart: bool = true
+    /// Ask games that can tell when the player kills, helps or dies, and mark it in clips.
+    pub marks: bool = true
+    /// Show the clips when a game is closed that some were saved from.
+    pub open_after: bool = false
+    /// How loud the library plays clips, in percent.
+    pub player_volume: u32 = 100
+}
+
+/// Settings that go well together, for those who would rather not choose each.
+@derive(Copy, Eq) pub enum Preset { Low, Medium, High, Custom }
+
+/// Lines, frames per second and megabits per second.
+priv const PRESETS: [(Preset, u32, u32, u32); 3] = [(.Low, 720, 60, 8), (.Medium, 1080, 60, 15), (.High, 1440, 60, 30)]
+
+/// Which preset these settings are.
+pub fn Settings.preset(s: Settings) -> Preset {
+    for p in PRESETS { if !s.hevc && s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { return p.0 } }
+    .Custom
+}
+
+/// Changes to a preset. `Custom` keeps everything as it is.
+pub fn Settings.use_preset(mut s: Settings, preset: Preset) {
+    for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3; s.hevc = false } }
 }
 
 /// Settings from `text`, with sane values whatever the file says.
@@ -39,6 +62,7 @@ pub fn Settings.read(text: str) -> Settings {
     if s.height > 0 { s.height = std.num.clamp(s.height, 360, 2160) }
     s.clip_volume = std.num.min(s.clip_volume, 100)
     s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
+    s.player_volume = std.num.min(s.player_volume, 100)
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     move s
 }
@@ -64,9 +88,20 @@ priv const CEILING: u64 = 2200
 
 test "settings keep defaults for missing fields and refuse silly ones" {
     let s = Settings.read("{\"seconds\":60,\"fps\":1000}")
-    assert s.seconds == 60 && s.fps == 120 && s.mbps == 20 && s.clip_sound && s.screenshot_sound
+    assert s.seconds == 60 && s.fps == 120 && s.mbps == 15 && s.clip_sound && s.screenshot_sound
     assert Settings.read("not json") == Settings {}
     assert Settings.read(std.json.encode(s)) == s
+}
+
+test "presets are recognised and new installations start with the middle one" {
+    let s = Settings {}
+    assert s.preset() == .Medium
+    s.fps = 120
+    assert s.preset() == .Custom
+    s.use_preset(.Custom)
+    assert s.fps == 120
+    s.use_preset(.High)
+    assert s.preset() == .High && s.height == 1440 && s.fps == 60 && s.mbps == 30
 }
 
 test "a clip's size follows the settings" {

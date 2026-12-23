@@ -1,10 +1,9 @@
-/// Slow work, done away from the window so it never stutters: reading folders, thumbnails,
-/// trimming and updates.
+/// Slow work, done away from the window so it never stutters: reading folders, trimming and
+/// updates in one task, thumbnails in a few more, so a picture never waits for all the others.
 namespace library
 
 pub enum Job {
     Scan { folder: str }
-    Thumb { path: str }
     View { path: str }
     Trim { path: str, from: f64, to: f64 }
     /// Look for an update; `asked` when the user wants to hear the answer.
@@ -22,44 +21,93 @@ pub enum Done {
     Failed { why: str }
 }
 
-pub struct Inbox { pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0 }
+pub struct Inbox {
+    pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
+    /// The files whose thumbnails are missing, most wanted first, and those being made.
+    pub wanted: Vec<str> = [], pub busy: Vec<str> = []
+}
 
-pub struct Desk { pub inbox: std.sync.Mutex<Inbox>, pub wake: u64 }
+/// `wake` is for the jobs and `look` for the thumbnails.
+pub struct Desk { pub inbox: std.sync.Mutex<Inbox>, pub wake: u64, pub look: u64 }
+
+/// How many thumbnails are made at a time.
+pub const PAINTERS: u64 = 4
 
 pub fn Desk.add(d: Desk, move job: Job) needs { win.Os } {
     d.inbox.with { mut i => i.jobs.push(job.clone()) }
     let _ = win.Api.set_event(d.wake)
 }
 
+/// Wants these thumbnails, and no longer the ones wanted before.
+pub fn Desk.want(d: Desk, paths: Vec<str>) needs { win.Os } {
+    d.inbox.with { mut i =>
+        i.wanted = []
+        for p in paths {
+            let busy = false
+            for b in i.busy { if b == p { busy = true } }
+            if !busy { i.wanted.push(p.clone()) }
+        }
+    }
+    let _ = win.Api.set_event(d.look)
+}
+
 pub fn Desk.quit(d: Desk) needs { win.Os } {
     d.inbox.with { mut i => i.quit = true }
     let _ = win.Api.set_event(d.wake)
+    let _ = win.Api.set_event(d.look)
 }
 
-pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+/// Makes thumbnails until the window closes.
+pub fn paint(d: Desk) needs { win.Os, std.Unsafe } {
     let _ = win.Api.co_initialize(0, 2)
     // A new clip gets its picture while the game goes on.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    loop {
+        let (next, quit) = d.inbox.with { mut i =>
+            let next = Option<str>.None
+            if i.wanted.len() > 0 {
+                let path = i.wanted[0].clone()
+                i.wanted = i.wanted[1..i.wanted.len()].to_vec()
+                i.busy.push(path.clone())
+                next = .Some(path)
+            }
+            (next, i.quit)
+        }
+        // The event wakes one task, which wakes the next.
+        if quit { let _ = win.Api.set_event(d.look); return }
+        let .Some(path) = next else { let _ = win.Api.wait(d.look, 60_000); continue }
+        let _ = win.Api.set_event(d.look)
+        let picture = try { Option<win.Picture>.Some(win.thumbnail(path, 480, 270)?) } catch { win.Error { .. } => .None }
+        let slot = Option<Done>.Some(.Thumb { path: path.clone(), picture })
+        d.inbox.with { mut i =>
+            i.busy = [b.clone() for b in i.busy if b != path]
+            if std.mem.take(mut slot) is .Some(r) { i.done.push(move r) }
+        }
+    }
+}
+
+/// Does the jobs until the window closes.
+pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.co_initialize(0, 2)
+    // The game comes first.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    let known: Vec<Item> = []
     loop {
         let (jobs, quit) = d.inbox.with { mut i => (std.mem.take(mut i.jobs), i.quit) }
         if quit { return }
         if jobs.len() == 0 { let _ = win.Api.wait(d.wake, 60_000); continue }
         for j in move jobs {
             if d.inbox.with({ mut i => i.quit }) { return }
-            let result = run_job(d, move j)
+            let result = run_job(d, mut known, move j)
             let slot = Option<Done>.Some(move result)
             d.inbox.with { mut i => if std.mem.take(mut slot) is .Some(r) { i.done.push(move r) } }
         }
     }
 }
 
-priv fn run_job(d: Desk, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
+priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
     match move job {
-        .Scan(folder) => .Items(scan(folder))
-        .Thumb(path) => {
-            let picture = try { Option<win.Picture>.Some(win.thumbnail(path, 480, 270)?) } catch { win.Error { .. } => .None }
-            .Thumb { path, picture }
-        }
+        .Scan(folder) => { known = scan(folder, known); .Items(known.clone()) }
         .View(path) => {
             let shown = try {
                 let i = image.decode(std.sys.Fs.read(path)?, image.Caps {})?

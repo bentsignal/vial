@@ -14,6 +14,8 @@ written in [Blood](https://blood-lang.org).
   you save a clip.
 - The window with your clips is a separate program, so it uses nothing while it is closed. It plays,
   trims, copies and deletes clips, remembers where you were trimming, and holds the settings.
+- Counter-Strike clips show where you got kills and where you died. The game itself reports them, through
+  the small file Vial puts in its `cfg` folder; there is a switch for it in Settings.
 - Clips are ordinary MP4 files in `Videos\Vial`, in a folder for each game.
 - New versions show up as a button in the window.
 

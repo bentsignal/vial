@@ -94,6 +94,9 @@ pub fn Player.at(p: Player) -> f64 needs { Os, std.Unsafe } { Call.number(method
 pub fn Player.seek(p: Player, seconds: f64) needs { Os, std.Unsafe } { let _ = Call.seek(method(p.engine, IMFMediaEngine_SetCurrentTime), p.engine, seconds) }
 pub fn Player.ended(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method(p.engine, IMFMediaEngine_IsEnded), p.engine) != 0 }
 
+/// From 0 to 1.
+pub fn Player.volume(p: Player, v: f64) needs { Os, std.Unsafe } { let _ = Call.seek(method(p.engine, IMFMediaEngine_SetVolume), p.engine, v) }
+
 pub fn Player.play(p: Player, on: bool) needs { Os, std.Unsafe } {
     let _ = Call.i0(method(p.engine, if on { IMFMediaEngine_Play } else { IMFMediaEngine_Pause }), p.engine)
 }

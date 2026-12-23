@@ -1,0 +1,180 @@
+/// What happened in a game while it was recorded, as the game itself reports it. Counter-Strike does
+/// that through Valve's Game State Integration: a file in its `cfg` folder names an address, and
+/// the game posts its state there whenever it changes.
+namespace clip
+
+@derive(Copy, Eq) pub enum What { Kill, Headshot, Assist, Death }
+
+/// `at` is on the recording's clock, or from the start of a clip that was read from a file.
+@derive(Copy, Eq) pub struct Mark { pub at: i64, pub what: What }
+
+/// How a file numbers them. New ones go at the end.
+pub fn What.number(w: What) -> u32 { match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3 } }
+pub fn what_of(n: u32) -> Option<What> { match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), _ => .None } }
+
+pub fn kills(marks: [Mark]) -> u64 {
+    let n: u64 = 0
+    for m in marks { if m.what == .Kill || m.what == .Headshot { n += 1 } }
+    n
+}
+
+pub fn deaths(marks: [Mark]) -> u64 {
+    let n: u64 = 0
+    for m in marks { if m.what == .Death { n += 1 } }
+    n
+}
+
+// ---- What the game says -----------------------------------------------------------------------
+
+@derive(std.Json) priv struct Heard { provider: Provider = Provider {}, map: Map_ = Map_ {}, player: Player = Player {} }
+@derive(std.Json) priv struct Provider { steamid: str = "" }
+@derive(std.Json) priv struct Map_ { name: str = "" }
+@derive(std.Json) priv struct Player { steamid: str = "", match_stats: Stats = Stats {}, state: Now = Now {} }
+@derive(std.Json, Copy) priv struct Stats { kills: i64 = 0, assists: i64 = 0, deaths: i64 = 0 }
+@derive(std.Json, Copy) priv struct Now { health: i64 = -1, round_killhs: i64 = 0 }
+
+/// The match being played, from one report to the next.
+pub struct Match {
+    /// The map, as people say it, or empty between matches.
+    pub place: str = ""
+    map: str = ""
+    known: bool = false
+    kills: i64 = 0
+    assists: i64 = 0
+    deaths: i64 = 0
+    headshots: i64 = 0
+    alive: bool = false
+    /// When a death was noticed that the count of deaths does not have yet, or 0.
+    early: i64 = 0
+}
+
+/// Takes in a report that arrived at `now`, and says what is new.
+pub fn Match.hear(mut m: Match, text: str, now: i64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let h = try { std.json.decode<Heard>(text)? } catch { std.json.Bad { .. } => return out }
+    if h.map.name != m.map { m = Match { map: h.map.name.clone(), place: place_name(h.map.name) } }
+    // While the player watches somebody else, the report is about them.
+    if h.map.name.len() == 0 || h.player.steamid.len() == 0 || h.player.steamid != h.provider.steamid { return out }
+    let s = h.player.match_stats
+    let health = h.player.state.health
+    let headshots = h.player.state.round_killhs
+    // A new match on the same map starts from nothing.
+    if m.known && s.kills + s.assists + s.deaths >= m.kills + m.assists + m.deaths {
+        // The count of headshots starts over each round.
+        let heads = if headshots >= m.headshots { headshots - m.headshots } else { headshots }
+        for i in 0..std.num.clamp(s.kills - m.kills, 0, 5) { out.push(Mark { at: now, what: if i < heads { .Headshot } else { .Kill } }) }
+        for _ in 0..std.num.clamp(s.assists - m.assists, 0, 5) { out.push(Mark { at: now, what: .Assist }) }
+        // Health is gone a moment before the death is counted, or the other way round.
+        if s.deaths > m.deaths {
+            if m.early == 0 || now - m.early > 10 * SECOND { out.push(Mark { at: now, what: .Death }) }
+            m.early = 0
+            m.alive = false
+        } else if health == 0 && m.alive { out.push(Mark { at: now, what: .Death }); m.early = now }
+    }
+    if health >= 0 { m.alive = health > 0 && !(s.deaths > m.deaths && m.known) }
+    m.known = true
+    m.kills = s.kills
+    m.assists = s.assists
+    m.deaths = s.deaths
+    m.headshots = headshots
+    out
+}
+
+/// `de_mirage` to `Mirage`; maps from the workshop come with folders in front.
+priv fn place_name(map: str) -> str {
+    let from: u64 = 0
+    for i in 0..map.len() { if map.byte(i) == '/' { from = i + 1 } }
+    let name: view str = map[from..map.len()]
+    if name == "de_dust2" { return "Dust II" }
+    let start: u64 = 0
+    for i in 0..std.num.min(name.len(), 4) { if name.byte(i) == '_' { start = i + 1; break } }
+    let out: Vec<u8> = []
+    let first = true
+    for i in start..name.len() {
+        let b = name.byte(i)
+        if b == '_' { out.push(' '); first = true; continue }
+        out.push(if first && b >= 'a' && b <= 'z' { b - 32 } else { b })
+        first = false
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Where the game posts to. Nothing else is known to use this port.
+pub const REPORT_PORT: u16 = 47_625
+
+/// The file that asks the game for reports.
+pub fn report_config() -> str {
+    "\"Vial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
+}
+
+/// The folders Steam keeps games in, from its `libraryfolders.vdf`.
+pub fn steam_libraries(vdf: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in vdf.split("\n") {
+        // "path"    "S:\\SteamLibrary"
+        let parts: Vec<str> = [p.clone() for p in line.split("\"")]
+        if parts.len() >= 5 && parts[1] == "path" { out.push(parts[3].replace("\\\\", "\\")) }
+    }
+    out
+}
+
+/// The body of an HTTP request once all of it is there.
+pub fn request_body(d: [u8]) -> Option<str> {
+    let head: u64 = 0
+    while head + 4 <= d.len() && !(d[head] == 13 && d[head + 1] == 10 && d[head + 2] == 13 && d[head + 3] == 10) { head += 1 }
+    if head + 4 > d.len() { return .None }
+    let top = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[0..head]))
+    let bytes: u64 = 0
+    for line in top.split("\r\n") { if line.starts_with("content-length:") { bytes = std.num.parse_u64(line[15..line.len()].trim()) ?? 0 } }
+    if d.len() < head + 4 + bytes { return .None }
+    .Some(std.text.from_utf8_lossy(d[head + 4..head + 4 + bytes]))
+}
+
+priv fn said(who: str, kills: i64, assists: i64, deaths: i64, health: i64, headshots: i64) -> str {
+    "{\"provider\":{\"name\":\"Counter-Strike 2\",\"appid\":730,\"steamid\":\"1\"},\"map\":{\"mode\":\"competitive\",\"name\":\"de_mirage\",\"team_ct\":{\"score\":3}},\"player\":{\"steamid\":\"${who}\",\"team\":\"CT\",\"match_stats\":{\"kills\":${kills},\"assists\":${assists},\"deaths\":${deaths},\"mvps\":0},\"state\":{\"health\":${health},\"round_kills\":1,\"round_killhs\":${headshots}}},\"previously\":{\"player\":{\"state\":{\"health\":100}}},\"added\":{\"player\":{\"match_stats\":true}}}"
+}
+
+test "kills, headshots and deaths are noticed once each" {
+    let m = Match {}
+    // Joined in the middle of a match: what happened before is not news.
+    assert m.hear(said("1", 7, 1, 4, 100, 0), 1).len() == 0
+    assert m.place == "Mirage"
+    assert m.hear(said("1", 8, 1, 4, 80, 0), 2) == [Mark { at: 2, what: .Kill }]
+    assert m.hear(said("1", 10, 2, 4, 80, 1), 3) == [Mark { at: 3, what: .Headshot }, Mark { at: 3, what: .Kill }, Mark { at: 3, what: .Assist }]
+    assert m.hear(said("1", 10, 2, 4, 80, 1), 4).len() == 0
+    // The killer is watched after dying, with counts of their own.
+    assert m.hear(said("1", 10, 2, 4, 0, 1), 5) == [Mark { at: 5, what: .Death }]
+    assert m.hear(said("1", 10, 2, 5, 0, 1), 6).len() == 0
+    assert m.hear(said("2", 30, 9, 1, 100, 3), 7).len() == 0
+    // The next round: a new count of headshots.
+    assert m.hear(said("1", 10, 2, 5, 100, 0), 8).len() == 0
+    assert m.hear(said("1", 11, 2, 5, 100, 1), 9) == [Mark { at: 9, what: .Headshot }]
+    assert m.hear(said("1", 11, 2, 6, 0, 1), 10) == [Mark { at: 10, what: .Death }]
+    assert m.hear(said("1", 11, 2, 6, 0, 1), 11).len() == 0
+}
+
+test "a new match on the same map is not a pile of deaths" {
+    let m = Match {}
+    let _ = m.hear(said("1", 20, 3, 15, 100, 0), 1)
+    assert m.hear(said("1", 0, 0, 0, 100, 0), 2).len() == 0
+    assert m.hear(said("1", 1, 0, 0, 100, 0), 3) == [Mark { at: 3, what: .Kill }]
+    assert m.hear("{\"provider\":{\"steamid\":\"1\"},\"player\":{\"steamid\":\"1\",\"activity\":\"menu\"}}", 4).len() == 0
+    assert m.place == ""
+    assert m.hear("not json", 5).len() == 0
+}
+
+test "maps are named as people say them" {
+    assert place_name("de_dust2") == "Dust II" && place_name("cs_office") == "Office"
+    assert place_name("workshop/3070244462/aim_red_line") == "Red Line" && place_name("") == ""
+}
+
+test "Steam's libraries are read from its list" {
+    let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"S:\\\\SteamLibrary\"\n\t}\n}\n"
+    assert steam_libraries(vdf) == ["C:\\Program Files (x86)\\Steam", "S:\\SteamLibrary"]
+}
+
+test "a request is read once it is whole" {
+    assert request_body(b"POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhel").is_none()
+    assert request_body(b"POST / HTTP/1.1\r\nHost: x\r\ncontent-length: 5\r\n\r\nhello") == .Some("hello")
+    assert request_body(b"POST / HTTP/1.1\r\n").is_none()
+}

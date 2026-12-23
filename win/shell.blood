@@ -9,8 +9,8 @@ pub fn thumbnail(path: str, w: u32, h: u32) -> Picture needs { Os, std.Unsafe } 
     let factory_: u64 = 0
     ok(Api.item_from_path(wide(path).view_of(), 0, [IID_IShellItemImageFactory], mut factory_), "open ${path}")?
     let bitmap: u64 = 0
-    // SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY
-    let hr = Call.out3(method(factory_, IShellItemImageFactory_GetImage), factory_, pair(h, w), 9, mut bitmap)
+    // SIIGBF_THUMBNAILONLY
+    let hr = Call.out3(method(factory_, IShellItemImageFactory_GetImage), factory_, pair(h, w), 8, mut bitmap)
     release(factory_)
     ok(hr, "make a thumbnail")?
     defer { let _ = Api.image_free(bitmap) }

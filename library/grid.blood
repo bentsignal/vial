@@ -1,0 +1,228 @@
+/// The clips, by day. Only the ones on show are drawn and have their pictures in memory, so a
+/// folder with thousands of clips is as light as one with ten.
+namespace library
+
+/// One row: a day's name, or the clips from `first` to `end`.
+@derive(Copy, Eq) pub struct Line { pub top: f32, pub h: f32, pub first: u64, pub end: u64, pub names: bool }
+
+/// What the window showed when it was last drawn.
+@derive(Copy, Eq) pub struct Seen {
+    /// The clip under the pointer.
+    pub pointed: Option<u64> = .None
+    /// The clips on show.
+    pub first: u64 = 0
+    pub end: u64 = 0
+    /// How far down the list goes, and how tall the window's part of it is.
+    pub most: f32 = 0.0
+    pub tall: f32 = 1.0
+}
+
+/// The header above the list.
+priv const TOP: f32 = 60.0
+priv const NAME_H: f32 = 40.0
+/// What is under a picture: a gap, a line of words, and the gap to the next row.
+priv const WORDS_H: f32 = 41.0
+priv const BAR_W: f32 = 14.0
+
+/// Where every row goes. `days` has each clip's day, newest first.
+pub fn lines(days: [i64], across: u64, line_h: f32) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let top: f32 = 0.0
+    let i: u64 = 0
+    while i < days.len() {
+        if i == 0 || days[i - 1] != days[i] {
+            // The first name needs no room above it.
+            let h = if i == 0 { NAME_H - 12.0 } else { NAME_H }
+            out.push(Line { top, h, first: i, end: i, names: true })
+            top += h
+        }
+        let end = i
+        while end < days.len() && end < i + across && days[end] == days[i] { end += 1 }
+        out.push(Line { top, h: line_h, first: i, end, names: false })
+        top += line_h
+        i = end
+    }
+    out
+}
+
+/// How tall the bar's grip is.
+priv fn Seen.grip_h(seen: Seen) -> f32 { std.num.min(std.num.max(seen.tall * seen.tall / (seen.tall + seen.most), 36.0), seen.tall) }
+
+/// Where the bar's grip starts and ends when the list is scrolled this far.
+pub fn Seen.grip(seen: Seen, scroll: f32) -> (f32, f32) {
+    let h = seen.grip_h()
+    let y = if seen.most <= 0.0 { 0.0 } else { std.num.clamp(scroll / seen.most, 0.0, 1.0) * (seen.tall - h) }
+    (y, y + h)
+}
+
+/// How far the list is scrolled when the bar's grip starts at `y`.
+pub fn Seen.scroll_at(seen: Seen, y: f32) -> f32 {
+    let room = seen.tall - seen.grip_h()
+    if room <= 0.0 { 0.0 } else { std.num.clamp(y / room, 0.0, 1.0) * seen.most }
+}
+
+pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
+    let t = ui.Theme.dark()
+    if s.scanned && s.items.len() == 0 {
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            v.text("title", "No clips yet", v.style(text_style(18.0, ui.FACE_SEMIBOLD, t.text)))
+            v.text("how", how_to(s.settings), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        }
+        return Seen {}
+    }
+    let room = v.width() - EDGE * 2.0
+    let across = std.num.max(((room + GAP) / (250.0 + GAP)).to_u64(), 1)
+    let w = (room - GAP * (across - 1).to_f32()) / across.to_f32()
+    let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
+    let all = lines(days, across, w * 9.0 / 16.0 + WORDS_H)
+    let seen = Seen { tall: std.num.max(v.height() - TOP, 1.0) }
+    let height = if all.len() == 0 { 0.0 } else { all[all.len() - 1].top + all[all.len() - 1].h + 8.0 }
+    seen.most = std.num.max(height - seen.tall, 0.0)
+    let scroll = std.num.min(s.scroll, seen.most)
+    let from: u64 = 0
+    while from < all.len() && all[from].top + all[from].h <= scroll { from += 1 }
+    let end = from
+    while end < all.len() && all[end].top < scroll + seen.tall { end += 1 }
+    if from < end { seen.first = all[from].first; seen.end = all[end - 1].end }
+    let today = day_of(s.today, s.zone)
+    v.stack("clips", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let sides = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 0.0) })
+        let top = if from < end { all[from].top - scroll } else { 0.0 }
+        v.list("rows", ui.Box { h: .Fill, style: sides }, ui.ListAt { first: from, end, anchor: from, top, sticky: .None, count: all.len() }) { mut v =>
+            for i in from..end {
+                let line = all[i]
+                if line.names {
+                    v.row_at("day", line.first, ui.Box { h: .Fixed(line.h), align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+                        v.text("name", day_name(days[line.first], today), v.style(text_style(13.0, ui.FACE_SEMIBOLD, t.muted)))
+                    }
+                } else {
+                    v.row_at("line", line.first, ui.Box { h: .Fixed(line.h), gap: GAP }) { mut v => for k in line.first..line.end { if card(s, k, w, mut v) { seen.pointed = .Some(k) } } }
+                }
+            }
+        }
+        if seen.most > 0.0 { bar(seen, scroll, mut v) }
+    }
+    v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
+    let none = ui.Mods {}
+    v.key(.Home, none, .Scroll(-1.0e9))
+    v.key(.End, none, .Scroll(1.0e9))
+    v.key(.PageUp, none, .Scroll(0.0 - seen.tall * 0.9))
+    v.key(.PageDown, none, .Scroll(seen.tall * 0.9))
+    v.key(.Up, none, .Scroll(-96.0))
+    v.key(.Down, none, .Scroll(96.0))
+    v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true }, .SelectAll)
+    if s.selected.len() > 0 {
+        v.key(.Escape, none, .SelectNone)
+        v.key(.Delete, none, .Delete)
+        v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
+    }
+    seen
+}
+
+/// The bar at the right: drag it, or press anywhere on it to go there.
+priv fn bar(seen: Seen, scroll: f32, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let (from, to) = seen.grip(scroll)
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let grip = v.style(ui.Style { corners: .Capsule, bg: .Some(t.subtle.with_alpha(0.55)) })
+    v.row("bar", ui.Box { h: .Fill }) { mut v =>
+        v.space()
+        v.stack("track", ui.Box { w: .Fixed(BAR_W), h: .Fill }) { mut v =>
+            v.rect("press", ui.Box { h: .Fill, style: clear })
+            v.on_drag({ e => match e.kind { .Start => .Some(.Grab(e.y - TOP)), .Move => .Some(.Drag(e.y - TOP)), _ => .None } })
+            v.col("face", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.spacer("before", .Fixed(4.0), .Fixed(from + 2.0))
+                v.rect("grip", ui.Box { w: .Fixed(6.0), h: .Fixed(std.num.max(to - from - 4.0, 8.0)), style: grip })
+            }
+        }
+    }
+}
+
+/// One clip. True when the pointer is on it.
+priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
+    let t = ui.Theme.dark()
+    let item = s.items[k]
+    let h = w * 9.0 / 16.0
+    let chosen = s.selected.any({ p => p == item.path })
+    let selecting = s.selected.len() > 0
+    let frame = v.style(ui.Style {
+        radius: 10.0, bg: .Some(t.surface), clip_children: true, border_w: if chosen { 2.0 } else { 1.0 }
+        border: .Some(if chosen { t.accent } else { t.border }), hover_border: .Some(if chosen { t.accent } else { t.subtle })
+    })
+    let under = false
+    v.col_ix(k, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
+        under = v.hover_within(v.scope_id())
+        v.on_click(if selecting { .Toggle(k) } else { .Open(k) })
+        v.stack("picture", ui.Box { h: .Fixed(h), style: frame }) { mut v =>
+            for th in s.thumbs {
+                if th.path != item.path || th.image.is_none() { continue }
+                let (iw, ih) = contain(th.w, th.h, w, h)
+                v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("image", ui.Size { w: iw, h: ih }, th.image) }
+            }
+            if item.video {
+                let kills = clip.kills(item.marks)
+                v.row("corner", ui.Box { h: .Fill, align: .End, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+                    if kills > 0 { tag(mut v, "kills", counted(kills, "kill")) }
+                    v.space()
+                    tag(mut v, "length", clock(item.seconds))
+                }
+            }
+            if under || selecting { v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v => tick_box(k, chosen, mut v) } }
+        }
+        v.row("words", ui.Box { h: .Fixed(18.0), gap: 8.0 }) { mut v =>
+            v.text("source", item.source, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.space()
+            v.text("when", "${time_name(item.saved, s.zone)}, ${size_name(item.bytes)}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+    v.on_input({ move e => match e.kind {
+        .Wheel { dy, .. } => .Send(.Scroll(dy))
+        .Down { button, .. } => if button != .Left { .Pass } else if e.mods.shift { .Send(.SelectTo(k)) } else if e.mods.cmd || e.mods.ctrl { .Send(.Toggle(k)) } else { .Pass }
+        _ => .Pass
+    } })
+    under
+}
+
+/// A few words on a picture's corner.
+priv fn tag(mut v: ui.View<Msg>, key: str, text: str) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), radius: 5.0, bg: .Some(ui.Color.from_rgb(0x000000, 0.72)) })
+    v.row(key, ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, ui.Theme.dark().text))) }
+}
+
+/// The round box in a clip's corner that selects it.
+priv fn tick_box(k: u64, on: bool, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    v.stack("tick", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+        let ring = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), corners: .Circle, border_w: 1.5, border: .Some(white.with_alpha(if on { 1.0 } else { 0.8 }))
+            bg: .Some(if on { t.accent } else { ui.Color.from_rgb(0x000000, 0.55) }), hover_bg: .Some(if on { t.accent } else { ui.Color.from_rgb(0x000000, 0.8) })
+        })
+        v.button_box("hit", if on { "Deselect" } else { "Select" }, .Fill, .Fill, ring, .Toggle(k))
+        if on {
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.system_symbol("icon", "checkmark", 14.0, 12.0, ui.FACE_REGULAR, ui.IconTint.Color { color: white })
+            }
+        }
+    }
+}
+
+test "rows end where the day changes and add up" {
+    let all = lines([5, 5, 5, 4, 4], 2, 100.0)
+    assert all.len() == 5
+    assert all[0].names && all[0].end == 0 && all[1].first == 0 && all[1].end == 2 && all[2].first == 2 && all[2].end == 3
+    assert all[3].names && all[3].first == 3 && all[4].end == 5
+    for i in 1..all.len() { assert all[i].top == all[i - 1].top + all[i - 1].h }
+    assert lines([], 2, 100.0).len() == 0
+}
+
+test "the bar's grip and the list agree" {
+    let seen = Seen { tall: 500.0, most: 1500.0 }
+    let (from, to) = seen.grip(750.0)
+    assert to - from == 125.0
+    let back = seen.scroll_at(from)
+    assert back > 749.0 && back < 751.0
+    assert seen.scroll_at(-10.0) == 0.0 && seen.scroll_at(900.0) == 1500.0
+}

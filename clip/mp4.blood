@@ -26,8 +26,9 @@ pub struct Stream {
     pub chunks: Vec<Chunk> = []
 }
 
-/// A clip from `from` to `to` over streams that may start earlier.
-pub struct Movie { pub streams: Vec<Stream> = [], pub from: i64 = 0, pub to: i64 = 0 }
+/// A clip from `from` to `to` over streams that may start earlier, with what happened in the game
+/// and where that was.
+pub struct Movie { pub streams: Vec<Stream> = [], pub from: i64 = 0, pub to: i64 = 0, pub marks: Vec<Mark> = [], pub place: str = "" }
 
 /// A chunk's place in the file: stream and chunk index.
 @derive(Copy, Eq) pub struct Place { pub stream: u64, pub chunk: u64 }
@@ -98,6 +99,7 @@ priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: b
     zeros(mut o, 24)
     o.push_u32_be(m.streams.len().to_u32() + 1)
     close_box(mut o, b)
+    notes(mut o, m)
     for i in 0..m.streams.len() { track(mut o, m, m.streams[i], i.to_u32() + 1, length, offsets[i], wide) }
     close_box(mut o, moov)
 
@@ -105,6 +107,35 @@ priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: b
     o.push_str("mdat")
     o.push_u64_be(total + 16)
     o
+}
+
+/// What Vial knows about a clip, in a box of its own that players skip. It comes before the tracks, so
+/// that listing clips reads only the start of each file.
+priv fn notes(mut o: Vec<u8>, m: Movie) {
+    let marks: Vec<Mark> = []
+    for k in m.marks { if k.at >= m.from && k.at < m.to { marks.push(k) } }
+    if marks.len() == 0 && m.place.len() == 0 { return }
+    let udta = open_box(mut o, "udta")
+    let b = open_box(mut o, "vial")
+    o.push_u32_be(1)
+    o.push_u32_be(marks.len().to_u32())
+    for k in marks { o.push_u32_be(((k.at - m.from) / MILLISECOND).to_u32()); o.push_u32_be(k.what.number()) }
+    o.push_str(m.place)
+    close_box(mut o, b)
+    close_box(mut o, udta)
+}
+
+priv const MILLISECOND: i64 = 10_000
+
+/// The marks and the place from the start of a `moov` body, timed from the start of the clip.
+pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
+    let marks: Vec<Mark> = []
+    let d = child(child(moov, "udta"), "vial")
+    if d.len() < 8 { return (marks, "") }
+    let n = be32(d, 4).to_u64()
+    if n > 100_000 || d.len() < 8 + n * 8 { return (marks, "") }
+    for i in 0..n { if what_of(be32(d, 12 + i * 8)) is .Some(what) { marks.push(Mark { at: be32(d, 8 + i * 8).to_i64() * MILLISECOND, what }) } }
+    (marks, std.text.from_utf8_lossy(d[8 + n * 8..d.len()]))
 }
 
 priv fn matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
@@ -325,16 +356,17 @@ pub fn box_at(d: [u8], at: u64) -> Option<(str, u64, u64)> {
     .Some((kind, 8, size))
 }
 
-priv fn be32(d: [u8], at: u64) -> u32 { d[at].to_u32() << 24 | d[at + 1].to_u32() << 16 | d[at + 2].to_u32() << 8 | d[at + 3].to_u32() }
+/// Numbers of a box; 0 past its end, so that a damaged file is refused and nothing worse.
+priv fn be32(d: [u8], at: u64) -> u32 { if at + 4 > d.len() { return 0 }; d[at].to_u32() << 24 | d[at + 1].to_u32() << 16 | d[at + 2].to_u32() << 8 | d[at + 3].to_u32() }
 priv fn be64(d: [u8], at: u64) -> u64 { be32(d, at).to_u64() << 32 | be32(d, at + 4).to_u64() }
-priv fn be16(d: [u8], at: u64) -> u32 { d[at].to_u32() << 8 | d[at + 1].to_u32() }
+priv fn be16(d: [u8], at: u64) -> u32 { if at + 2 > d.len() { return 0 }; d[at].to_u32() << 8 | d[at + 1].to_u32() }
 
 /// The body of the first box at `path` below `d`, or empty.
 priv fn child(d: [u8], kind: str) -> [u8] {
     let at: u64 = 0
     while box_at(d, at) is .Some(b) {
         let (k, head, size) = b
-        if at + size > d.len() { return d[0..0] }
+        if size < head || at + size > d.len() { return d[0..0] }
         if k == kind { return d[at + head..at + size] }
         at += size
     }
@@ -345,16 +377,19 @@ priv fn child(d: [u8], kind: str) -> [u8] {
 pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     let m = Movie {}
     let mvhd = child(moov, "mvhd")
-    if mvhd.len() < 20 { fail BadMovie { why: "no movie header" } }
+    if be32(mvhd, 12) == 0 { fail BadMovie { why: "no movie header" } }
     m.to = be32(mvhd, 16).to_i64() * TICKS / be32(mvhd, 12).to_i64()
     let at: u64 = 0
     while box_at(moov, at) is .Some(b) {
         let (kind, head, size) = b
-        if at + size > moov.len() { break }
+        if size < head || at + size > moov.len() { break }
         if kind == "trak" { m.streams.push(parse_track(moov[at + head..at + size])?) }
         at += size
     }
-    if m.streams.len() == 0 { fail BadMovie { why: "no tracks" } }
+    if m.streams.len() == 0 || m.streams[0].media != .Video { fail BadMovie { why: "no video" } }
+    let (marks, place) = read_notes(moov)
+    m.marks = marks
+    m.place = place
     move m
 }
 
@@ -367,12 +402,15 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let stts = child(stbl, "stts")
     let stsc = child(stbl, "stsc")
     let stsz = child(stbl, "stsz")
-    if mdhd.len() < 20 || hdlr.len() < 12 || stsd.len() < 60 || stts.len() < 8 || stsc.len() < 8 || stsz.len() < 12 { fail BadMovie { why: "a track is incomplete" } }
+    if mdhd.len() < 20 || hdlr.len() < 12 || stsd.len() < 60 || stts.len() < 8 || stsc.len() < 8 || stsz.len() < 12 || be32(mdhd, 12) == 0 { fail BadMovie { why: "a track is incomplete" } }
+    // Pictures stored in another order than they are shown; Vial never does that.
+    if child(stbl, "ctts").len() > 0 { fail BadMovie { why: "it was not saved by Vial" } }
     let video = hdlr[8] == 'v'
     let rate = be32(mdhd, 12)
     let s = Stream { media: if video { .Video } else { .Audio }, rate }
     let entry = stsd[8..stsd.len()]
     if video {
+        if entry.len() < 86 { fail BadMovie { why: "a track is incomplete" } }
         s.width = be16(entry, 32)
         s.height = be16(entry, 34)
         s.hevc = entry[4] == 'h'
@@ -380,8 +418,9 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     } else {
         s.channels = be16(entry, 24)
         let esds = child(entry[36..entry.len()], "esds")
-        if esds.len() < 28 { fail BadMovie { why: "no audio configuration" } }
-        let n = esds[25].to_u64()
+        // Where Vial puts its length.
+        let n = if esds.len() < 28 { 0 } else { esds[25].to_u64() }
+        if n == 0 || 26 + n > esds.len() { fail BadMovie { why: "it was not saved by Vial" } }
         s.config = esds[26..26 + n].to_vec()
     }
 
@@ -393,12 +432,13 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
         shift = if media == 0xffff_ffff { be32(elst, 8).to_i64() * TICKS / VIDEO_RATE } else { 0 - media.to_i64() * TICKS / rate.to_i64() }
     }
 
-    let count = be32(stsz, 8).to_u64()
     let one_size = be32(stsz, 4)
+    let count = std.num.min(be32(stsz, 8).to_u64(), if one_size > 0 { 10_000_000 } else { (stsz.len() - 12) / 4 })
     let samples: Vec<Sample> = []
     let clock: i64 = 0
     let at: u64 = 8
     for _ in 0..be32(stts, 4) {
+        if at >= stts.len() { break }
         let n = be32(stts, at)
         let d = be32(stts, at + 4).to_i64()
         at += 8
@@ -408,6 +448,8 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
             let size = if one_size > 0 { one_size } else { be32(stsz, 12 + i * 4) }
             samples.push(Sample { at: shift + clock * TICKS / rate.to_i64(), size })
             clock += d
+            // A month at any rate.
+            if clock > 200_000_000_000 { fail BadMovie { why: "its times make no sense" } }
         }
     }
 
@@ -416,14 +458,14 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let wide = co64.len() > 0
     let table = if wide { co64 } else { stco }
     if table.len() < 8 { fail BadMovie { why: "no chunk offsets" } }
-    let runs = be32(stsc, 4).to_u64()
+    let runs = std.num.min(be32(stsc, 4).to_u64(), (stsc.len() - 8) / 12)
     let run: u64 = 0
     let next: u64 = 0
     for i in 0..be32(table, 4).to_u64() {
         while run + 1 < runs && be32(stsc, 8 + (run + 1) * 12).to_u64() <= i + 1 { run += 1 }
         let n = be32(stsc, 8 + run * 12 + 4).to_u64()
         if next + n > samples.len() { fail BadMovie { why: "the sample table is short" } }
-        if n == 0 { continue }
+        if n == 0 || 8 + i * (if wide { 8 } else { 4 }) >= table.len() { break }
         let c = Chunk { start: samples[next].at, samples: samples[next..next + n].to_vec(), bytes: 0, offset: if wide { be64(table, 8 + i * 8) } else { be32(table, 8 + i * 4).to_u64() } }
         for f in c.samples { c.bytes += f.size.to_u64() }
         s.chunks.push(move c)
@@ -434,7 +476,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
 
 /// Keeps only the blocks that hold the time from `from` to `to`, and the frames before `to`.
 pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
-    let out = Movie { from, to }
+    let out = Movie { from, to, marks: m.marks.clone(), place: m.place.clone() }
     for s in move m.streams {
         let stream = s
         let chunks = std.mem.take(mut stream.chunks)
@@ -504,6 +546,44 @@ test "a header parses back to the same streams" {
     assert back.streams[0].chunks.len() == 5 && back.streams[0].chunks[0].offset == h.len()
     assert back.streams[0].chunks[0].start == 0 - TICKS / 2
     assert back.streams[0].chunks[3].samples[7].size == 1
+}
+
+test "a damaged header is refused or read, and nothing worse" {
+    let whole = sample_movie()
+    whole.marks = [Mark { at: TICKS, what: .Kill }]
+    // Two frames are enough: the parts before and after them are what can be wrong.
+    for i in 0..2u64 { whole.streams[i].chunks.truncate(1); whole.streams[i].chunks[0].samples.truncate(2) }
+    let h = whole.header(whole.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2 + v.1..f.2 + v.2].to_vec()
+    let read: u64 = 0
+    for i in 0..moov.len() {
+        for b in [0u8, 0x7f, 0xff] {
+            let bad = moov.clone()
+            bad[i] = b
+            if try { parse(bad)?.streams.len() > 0 } catch { BadMovie { .. } => false } { read += 1 }
+        }
+        if try { parse(moov[0..i])?.streams.len() > 0 } catch { BadMovie { .. } => false } { read += 1 }
+    }
+    assert read > 0
+}
+
+test "what happened in the game goes with the clip and its trims" {
+    let m = sample_movie()
+    m.place = "Mirage"
+    m.marks = [Mark { at: 0, what: .Death }, Mark { at: TICKS, what: .Kill }, Mark { at: 4 * TICKS, what: .Headshot }, Mark { at: 9 * TICKS, what: .Kill }]
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.place == "Mirage" && back.streams[0].chunks[0].offset == h.len()
+    assert back.marks == [Mark { at: TICKS / 2, what: .Kill }, Mark { at: TICKS * 7 / 2, what: .Headshot }]
+    let part = back.cut(TICKS, 4 * TICKS)
+    let h = part.header(part.order())
+    // The start of the file is enough.
+    let (marks, place) = read_notes(h[f.2 + v.1..400])
+    assert place == "Mirage" && marks == [Mark { at: TICKS * 5 / 2, what: .Headshot }]
 }
 
 test "a cut keeps the keyframe block before it and drops frames after it" {
