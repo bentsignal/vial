@@ -35,6 +35,9 @@ This repository is public. Keep names, machine paths and keys out of it.
 | `streamdeck` | `VialDeck.exe` and the manifest: the Stream Deck plugin |
 | `site` | [vial.bentsignal.com](https://vial.bentsignal.com): one page, one scene. The scene is Blood too (`site/room`, WebAssembly and WebGL2), a project of its own; `site/public` is what is served |
 
+From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to start and stop, `Vial.exe mark`,
+`Vial.exe quit`.
+
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
