@@ -108,7 +108,16 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
             if std.mem.take(mut input) is .Some(open) {
                 let i = move open
-                if i.source.latest() is .Some(f) {
+                let picture = i.source.latest()
+                // A game at the recording's own rate is never quite in step with it. Waiting a
+                // moment for a late picture keeps it from being skipped or doubled.
+                let patience: u32 = 0
+                while picture.is_none() && at - sent < 3 * step && patience < 4 && win.now() < at + step / 2 {
+                    win.Api.sleep(2)
+                    patience += 1
+                    picture = i.source.latest()
+                }
+                if picture is .Some(f) {
                     i.pictures += 1
                     let fits = if i.scaler is .Some(sc) { sc.in_w == f.w && sc.in_h == f.h } else { false }
                     let trouble = try {
@@ -129,6 +138,8 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                 input = .Some(move i)
             }
 
+            // Before sending: this is also where the encoder says it can take another picture.
+            for p in encoder.poll()? { keep(s, settings.hevc, p) }
             if encoder.ready() {
                 let pick: Option<u64> = if drawn { .Some(encoder.next()) } else if at - sent >= REPEAT { last } else { .None }
                 if pick is .Some(ix) {
@@ -139,7 +150,6 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     drawn = false
                 }
             }
-            for p in encoder.poll()? { keep(s, settings.hevc, p) }
         }
         Option<win.Error>.None
     } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }

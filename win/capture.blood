@@ -40,7 +40,7 @@ pub fn Source.open(gpu: Gpu, target: Target, fps: u32, cursor: bool) -> Source n
     // Fast displays offer far more pictures than are used. The limit rounds up to a whole display
     // refresh, so it is set well below one frame's time.
     let s5 = query(session, IID_ICaptureSession5)
-    if s5 != 0 { let _ = Call.i1(method(s5, ICaptureSession5_put_MinUpdateInterval), s5, 10_000_000 * 10 / 16 / fps.to_u64()); release(s5) }
+    if s5 != 0 { let _ = Call.i1(method(s5, ICaptureSession5_put_MinUpdateInterval), s5, 10_000_000 * 10 / 32 / fps.to_u64()); release(s5) }
     ok(Call.i0(method(session, ICaptureSession_StartCapture), session), "start capturing")?
     Source { gpu, item, pool, session, out, w, h }
 }

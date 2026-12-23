@@ -4,6 +4,7 @@
 ///     Vial.exe --background    start recording without opening anything
 ///     Vial.exe clip 30         save the last 30 seconds
 ///     Vial.exe screenshot      take a screenshot
+///     Vial.exe reload          use the settings file as it is now
 ///     Vial.exe quit
 namespace recorder
 
@@ -20,6 +21,7 @@ pub fn main() -> u8 {
         match first {
             "clip" => return command(win.ASK_CLIP, if args.len() > 1 { std.num.parse_u64(args[1]) ?? 30 } else { 30 })
             "screenshot" => return command(win.ASK_SCREENSHOT, 0)
+            "reload" => return command(win.ASK_RELOAD, 0)
             "quit" => return command(win.ASK_QUIT, 0)
             _ => {}
         }
@@ -38,7 +40,7 @@ priv fn command(message: u32, arg: u64) -> u8 needs { win.Os, std.Unsafe } {
     let .Some(page) = win.Page.open() else { return 2 }
     let id = win.now().to_u64()
     if !win.ask(message, id, arg) { return 2 }
-    if message == win.ASK_QUIT { return 0 }
+    if message == win.ASK_QUIT || message == win.ASK_RELOAD { return 0 }
     for _ in 0..1000 {
         if page.get(.Request) == id { return if page.get(.Result) == win.RESULT_SAVED { 0 } else { 1 } }
         win.Api.sleep(20)
