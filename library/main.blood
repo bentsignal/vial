@@ -7,7 +7,7 @@ priv const WINDOW: ui.app.WindowSpec = ui.app.WindowSpec {
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.Notify, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.Notify, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         // One window. The mutex lasts until the process ends.
         let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialLibrary").view_of())
         if win.Api.last_error() == 183 {
@@ -20,7 +20,7 @@ pub fn main() -> u8 {
     } }
 }
 
-priv fn run() -> u8 needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+priv fn run() -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0) }
     let code: u8 = 0
     scope(max_concurrency = 2) {
@@ -35,7 +35,7 @@ priv fn run() -> u8 needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, std.sys.
 }
 
 /// Shows the window until it is closed.
-priv fn window(d: Desk) -> u8 needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn window(d: Desk) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     // The folder picker and the shell want a single-threaded apartment.
     let _ = win.Api.co_initialize(0, 2)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -55,7 +55,9 @@ priv fn window(d: Desk) -> u8 needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs
         if !on { break }
         if s.host == 0 {
             s.host = r.window_handle(ui.app.MAIN)
-            win.set_window_icon(win.window_titled("BloodUiWindowClass", TITLE))
+            let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
+            win.set_window_icon(hwnd)
+            quicken_wheel(hwnd)
         }
         for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }
         s.tick(d)

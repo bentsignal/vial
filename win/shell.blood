@@ -55,19 +55,26 @@ pub fn recycle(path: str) -> bool needs { Os, std.Unsafe } {
     done
 }
 
-/// Puts a file on the clipboard, to paste into a chat or a folder.
-pub fn copy_file(path: str) -> bool needs { Os, std.Unsafe } {
-    let list = path_list(path)
-    let memory = Api.global_alloc(2, 20 + list.len() * 2)
+/// Memory the clipboard can keep, holding `bytes`.
+priv fn shared_memory(bytes: [u8]) -> u64 needs { Os } {
+    let memory = Api.global_alloc(2, bytes.len())
     let p = Api.global_lock(memory)
-    if p == 0 { return false }
-    // DROPFILES: where the paths start, and that they are UTF-16.
-    for i in 0..5u64 { wr32(p, i * 4, if i == 0 { 20 } else if i == 4 { 1 } else { 0 }) }
-    for i in 0..list.len() { wr16(p, 20 + i * 2, list[i]) }
+    if p == 0 { return 0 }
+    let _ = Api.copy_in(p, bytes, bytes.len())
     let _ = Api.global_unlock(memory)
+    memory
+}
+
+/// Puts a file on the clipboard, to paste into a chat or a folder. `png` is what a picture's file
+/// holds, for programs that take pictures and not files; empty for a clip.
+pub fn copy_file(path: str, png: [u8]) -> bool needs { Os } {
+    // DROPFILES: where the paths start, and that they are UTF-16.
+    let list: Vec<u8> = [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+    for unit in path_list(path) { list.push((unit & 0xff).to_u8()); list.push((unit >> 8).to_u8()) }
     if Api.clipboard_open(0) == 0 { return false }
     let _ = Api.clipboard_empty()
-    let done = Api.clipboard_set(15, memory) != 0
+    let done = Api.clipboard_set(15, shared_memory(list)) != 0
+    if png.len() > 0 { let _ = Api.clipboard_set(Api.clipboard_format(wide("PNG").view_of()), shared_memory(png)) }
     let _ = Api.clipboard_close()
     done
 }

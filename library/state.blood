@@ -119,7 +119,10 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
         }
-        .Copy => if s.open is .Some(o) { s.say(if win.copy_file(o.item.path) { "Copied. Paste it anywhere." } else { "Windows would not let the clipboard go. Try again." }) }
+        .Copy => if s.open is .Some(o) {
+            let png: Vec<u8> = if o.item.video { [] } else { try { std.sys.Fs.read(o.item.path)? } catch { std.sys.IoError { .. } => [] } }
+            s.say(if win.copy_file(o.item.path, png) { "Copied" } else { "Windows would not let the clipboard go. Try again." })
+        }
         .Reveal => if s.open is .Some(o) { win.reveal(o.item.path) }
         .Delete => {
             let path = if s.open is .Some(o) { o.item.path.clone() } else { "" }

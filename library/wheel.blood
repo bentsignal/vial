@@ -1,0 +1,37 @@
+/// The mouse wheel. The toolkit moves 24 points a notch; Windows programs move about 100, so this
+/// sits in front of its window and hands it bigger turns.
+namespace library
+
+priv const WHEEL: u32 = 0x20a
+priv const FASTER: i32 = 4
+/// "VialProc" and its NUL, for the window property that holds the toolkit's own procedure.
+priv const PROPERTY: [u16; 9] = [86, 105, 97, 108, 80, 114, 111, 99, 0]
+
+@c_fn("vial_library_proc")
+pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } {
+    let old = win.Api.get_prop(hwnd, PROPERTY)
+    win.Api.call_window_proc(old, hwnd, msg, if msg == WHEEL { faster(w) } else { w }, l)
+}
+
+/// The turn is the signed 16 bits above the low 16, which hold the keys.
+priv fn faster(w: u64) -> u64 {
+    let raw = (w >> 16 & 0xffff).to_i32()
+    let turn = std.num.clamp((if raw >= 0x8000 { raw - 0x10000 } else { raw }) * FASTER, -32_760, 32_760)
+    w & 0xffff | (if turn < 0 { turn + 0x10000 } else { turn }).to_u64() << 16
+}
+
+pub shareable extern service Wheel {
+    @c_symbol("vial_library_proc")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+}
+
+pub fn quicken_wheel(hwnd: u64) needs { win.Os, Wheel } {
+    // GWLP_WNDPROC. The property first: messages arrive as soon as the procedure is changed.
+    let _ = win.Api.set_prop(hwnd, PROPERTY, win.Api.window_long(hwnd, -4))
+    let _ = win.Api.set_window_long(hwnd, -4, Wheel.address().raw())
+}
+
+test "a turn of the wheel goes further and keeps its direction" {
+    assert faster(120 << 16 | 4) == 480 << 16 | 4
+    assert faster((0x10000 - 120) << 16) == (0x10000 - 480) << 16
+}

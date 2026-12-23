@@ -9,15 +9,17 @@ priv fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let root = v.style(ui.Style { bg: .Some(t.bg) })
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        header(s, mut v)
-        match s.page {
-            .Clips => clips(s, mut v)
-            .Clip => if s.open is .Some(o) { opened(s, o, mut v) }
-            .Settings => settings(s, mut v)
+    v.stack("window", ui.Box { h: .Fill }) { mut v =>
+        v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+            header(s, mut v)
+            match s.page {
+                .Clips => clips(s, mut v)
+                .Clip => if s.open is .Some(o) { opened(s, o, mut v) }
+                .Settings => settings(s, mut v)
+            }
         }
+        if s.notice.len() > 0 { notice(s.notice, mut v) }
     }
-    if s.notice.len() > 0 { notice(s.notice, mut v) }
 }
 
 priv fn button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, msg: Msg) {
@@ -204,12 +206,15 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
 
 // ---- Settings ---------------------------------------------------------------------------------
 
+/// Lines rows up with the switches, which bring their own margin.
+priv const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
+
 /// A labelled row of choices. `values` are what each label stands for.
 priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) {
     let t = ui.Theme.dark()
     let pick: u64 = 99
     for i in 0..values.len() { if values[i] == now { pick = i } }
-    v.row(key, ui.Box { align: .Center, h: .Fixed(44.0) }) { mut v =>
+    v.row(key, ui.Box { align: .Center, h: .Fixed(44.0), pad: ROW }) { mut v =>
         v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         for i in 0..labels.len() {
@@ -226,7 +231,7 @@ priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values
 
 priv fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
     let t = ui.Theme.dark()
-    let box_ = v.style(ui.Style { radius: 12.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.xy(18.0, 8.0) })
+    let box_ = v.style(ui.Style { radius: 12.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.xy(2.0, 8.0) })
     v.col(key, ui.Box { gap: 8.0 }) { mut v =>
         v.text("title", title, v.style(text_style(14.0, ui.FACE_SEMIBOLD, t.text)))
         v.col("box", ui.Box { style: box_ }) { mut v => body(mut v) }
@@ -236,7 +241,7 @@ priv fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut
 
 priv fn deck_row(mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
-    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0) }) { mut v =>
+    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v =>
         v.text("title", "Vial buttons", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         button(mut v, "install", "Add to Stream Deck", .Secondary, .StreamDeck)
@@ -245,7 +250,7 @@ priv fn deck_row(mut v: ui.View<Msg>) {
 
 priv fn files_row(c: clip.Settings, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
-    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0 }) { mut v =>
+    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", if c.folder.len() > 0 { c.folder.clone() } else { "Videos\\Vial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         button(mut v, "open", "Open", .Ghost, .OpenFolder)
@@ -255,7 +260,7 @@ priv fn files_row(c: clip.Settings, mut v: ui.View<Msg>) {
 
 priv fn about_row(about: str, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
-    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0 }) { mut v =>
+    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", about, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         button(mut v, "check", "Check for updates", .Secondary, .Check)

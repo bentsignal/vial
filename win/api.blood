@@ -71,6 +71,10 @@ pub shareable extern service Api {
     fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
     fn icon_from_bytes(@ptr bits: [u8], size: u32, is_icon: i32, version: u32, w: i32, h: i32, flags: u32) -> u64 = "CreateIconFromResourceEx";
     fn system_metric(index: i32) -> i32 = "GetSystemMetrics";
+    fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn call_window_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "CallWindowProcW";
+    fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW";
+    fn get_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW";
     fn send_message(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW";
 
     // shell, registry and sound
@@ -93,6 +97,7 @@ pub shareable extern service Api {
     fn screen_dc(hwnd: u64) -> u64 = "GetDC";
     fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC";
     fn load_icon(module: u64, name: u64) -> u64 = "LoadIconW";
+    fn clipboard_format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW";
     fn clipboard_open(hwnd: u64) -> i32 = "OpenClipboard";
     fn clipboard_empty() -> i32 = "EmptyClipboard";
     fn clipboard_set(format: u32, memory: u64) -> u64 = "SetClipboardData";
