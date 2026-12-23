@@ -1,4 +1,4 @@
-/// Sound: what the default output is playing and, if wanted, the default microphone, mixed on the
+/// Sound: what the default output is playing and, if wanted, a microphone, mixed on the
 /// performance-counter clock and encoded to AAC.
 namespace win
 
@@ -9,19 +9,75 @@ pub const AAC_FRAME: u64 = 1024
 /// One audio device being recorded.
 pub struct Listener { client: u64, capture: u64, scratch: u64, pub device: str, next: i64 = -1 }
 
-priv fn default_device(output: bool) -> u64 needs { Os, std.Unsafe } fails { Error } {
-    let all = create(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator, "list audio devices")?
-    let device: u64 = 0
-    let hr = Call.out3(method(all, IMMDeviceEnumerator_GetDefaultAudioEndpoint), all, if output { 0 } else { 1 }, 0, mut device)
+@derive(Eq) pub struct Microphone { pub id: str, pub name: str }
+
+/// The microphones that are connected.
+pub fn microphones() -> Vec<Microphone> needs { Os, std.Unsafe } {
+    let found: Vec<Microphone> = []
+    let all = try { create(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator, "list audio devices")? } catch { Error { .. } => return found }
+    let list: u64 = 0
+    // eCapture, DEVICE_STATE_ACTIVE
+    let hr = Call.out3(method(all, IMMDeviceEnumerator_EnumAudioEndpoints), all, 1, 1, mut list)
     release(all)
-    ok(hr, "find the default audio device")?
+    if hr < 0 { return found }
+    let count: u64 = 0
+    let _ = Call.out1(method(list, IMMDeviceCollection_GetCount), list, mut count)
+    for i in 0..count & 0xffff_ffff {
+        let device: u64 = 0
+        if Call.out2(method(list, IMMDeviceCollection_Item), list, i, mut device) < 0 { continue }
+        let name = device_name(device)
+        found.push(Microphone { id: device_id(device), name })
+    }
+    release(list)
+    found
+}
+
+/// What Windows' sound settings call a device.
+priv fn device_name(device: u64) -> str needs { Os, std.Unsafe } {
+    let store: u64 = 0
+    if Call.out2(method(device, IMMDevice_OpenPropertyStore), device, 0, mut store) < 0 { return "Unnamed microphone" }
+    let m = zalloc(64)
+    // PKEY_Device_FriendlyName, then room for the PROPVARIANT.
+    wr64(m, 0, 0x4efd_df1c_a45c_254eu64)
+    wr64(m, 8, 0xe050_a846_d167_2080u64)
+    wr32(m, 16, 14)
+    let name = "Unnamed microphone"
+    // VT_LPWSTR
+    if Call.i2(method(store, IPropertyStore_GetValue), store, m, m + 24) >= 0 && rd32(m, 24) & 0xffff == 31 {
+        name = narrow_at(rd64(m, 32))
+        Api.co_free(rd64(m, 32))
+    }
+    Api.mem_free(m)
+    release(store)
+    name
+}
+
+/// The device called `wanted` when it is connected, otherwise Windows' default.
+priv fn pick_device(output: bool, wanted: str) -> u64 needs { Os, std.Unsafe } fails { Error } {
+    let all = create(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator, "list audio devices")?
+    defer release(all)
+    let device: u64 = 0
+    if wanted.len() > 0 {
+        let text = Api.text_new(wide(wanted).view_of())
+        let hr = Call.out2(method(all, IMMDeviceEnumerator_GetDevice), all, text, mut device)
+        Api.text_free(text)
+        if hr >= 0 {
+            let state: u64 = 0
+            let _ = Call.out1(method(device, IMMDevice_GetState), device, mut state)
+            // DEVICE_STATE_ACTIVE
+            if state & 0xffff_ffff == 1 { return device }
+            release(device)
+            device = 0
+        }
+    }
+    ok(Call.out3(method(all, IMMDeviceEnumerator_GetDefaultAudioEndpoint), all, if output { 0 } else { 1 }, 0, mut device), "find the default audio device")?
     device
 }
 
-/// The default device's identity, or empty when there is none. It changes when the user picks
-/// another device in Windows.
-pub fn default_device_id(output: bool) -> str needs { Os, std.Unsafe } {
-    let device = try { default_device(output)? } catch { Error { .. } => return "" }
+/// The identity of the device that would be recorded now, or empty when there is none. It changes
+/// when the user picks another default in Windows, or plugs one in.
+pub fn current_device(output: bool, wanted: str) -> str needs { Os, std.Unsafe } {
+    let device = try { pick_device(output, wanted)? } catch { Error { .. } => return "" }
     device_id(device)
 }
 
@@ -34,9 +90,9 @@ priv fn device_id(device: u64) -> str needs { Os, std.Unsafe } {
     id
 }
 
-/// Records the default output (`output`) or the default microphone.
-pub fn Listener.open(output: bool) -> Listener needs { Os, std.Unsafe } fails { Error } {
-    let device = default_device(output)?
+/// Records what an output plays (`output`), or a microphone; see `pick_device`.
+pub fn Listener.open(output: bool, wanted: str) -> Listener needs { Os, std.Unsafe } fails { Error } {
+    let device = pick_device(output, wanted)?
     let client: u64 = 0
     let hr = Call.guid_ctx_out(method(device, IMMDevice_Activate), device, [IID_IAudioClient], 0x17, 0, mut client)
     let id = device_id(device)

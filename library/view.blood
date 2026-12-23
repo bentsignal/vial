@@ -53,7 +53,7 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
             let label = if s.updating { "Updating, ${s.fetched * 100 / std.num.max(new.bytes, 1)}%" } else { "Update to ${new.version}" }
             button(mut v, "update", label, .Primary, .Update)
         }
-        if s.page == .Clips { button(mut v, "settings", "Settings", .Ghost, .Go(.Settings)) } else { button(mut v, "clips", "All clips", .Ghost, .Go(.Clips)) }
+        if s.page == .Clips { button(mut v, "settings", "Settings", .Secondary, .Go(.Settings)) } else { button(mut v, "clips", "All clips", .Secondary, .Go(.Clips)) }
     }
 }
 
@@ -90,7 +90,7 @@ priv fn clips(s: State, mut v: ui.View<Msg>) {
             line += 1
         }
         if s.items.len() > s.shown && s.shown < MOST_SHOWN { v.row("more", ui.Box { justify: .Center }) { mut v => button(mut v, "older", "Show older clips", .Secondary, .More) } }
-        if s.items.len() > MOST_SHOWN && s.shown >= MOST_SHOWN { v.row("rest", ui.Box { justify: .Center }) { mut v => button(mut v, "folder", "Older clips are in the folder", .Ghost, .OpenFolder) } }
+        if s.items.len() > MOST_SHOWN && s.shown >= MOST_SHOWN { v.row("rest", ui.Box { justify: .Center }) { mut v => button(mut v, "folder", "Older clips are in the folder", .Secondary, .OpenFolder) } }
     }
 }
 
@@ -217,15 +217,37 @@ priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values
     v.row(key, ui.Box { align: .Center, h: .Fixed(44.0), pad: ROW }) { mut v =>
         v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        for i in 0..labels.len() {
-            let on = i == pick
-            let chip = v.style(ui.Style {
-                pad: ui.Insets.xy(12.0, 6.0), radius: 7.0, font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
-                color: .Some(if on { ui.Color.from_rgb(0xffffff, 1.0) } else { t.muted }), hover_color: .Some(t.text)
-                bg: .Some(if on { t.accent } else { ui.Color.clear() }), hover_bg: .Some(if on { t.accent } else { t.border })
-            })
-            v.button_styled(labels[i], labels[i], chip, .Set(change(values[i])))
+        let track = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), pad: ui.Insets.all(2.0) })
+        v.row("track", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: track }) { mut v =>
+            for i in 0..labels.len() {
+                let on = i == pick
+                let chip = v.style(ui.Style {
+                    pad: ui.Insets.xy(11.0, 5.0), radius: 7.0, font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                    color: .Some(if on { ui.Color.from_rgb(0xffffff, 1.0) } else { t.muted }), hover_color: .Some(ui.Color.from_rgb(0xffffff, 1.0))
+                    bg: .Some(if on { t.accent } else { ui.Color.clear() }), hover_bg: .Some(if on { t.accent } else { ui.Color.from_rgb(0x45454c, 1.0) })
+                })
+                v.button_styled(labels[i], labels[i], chip, .Set(change(values[i])))
+            }
         }
+    }
+}
+
+/// Which microphone to record, under its switch.
+priv fn microphones(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let chosen = s.settings.microphone_id
+    let at = Option<u64>.None
+    for i in 0..s.microphones.len() { if s.microphones[i].id == chosen { at = .Some(i) } }
+    v.col("microphones", ui.Box { pad: ui.Insets { left: 16.0, top: 2.0, right: 16.0, bottom: 10.0 }, gap: 2.0 }) { mut v =>
+        if s.microphones.len() == 0 {
+            v.text("none", "No microphone is connected", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+        } else {
+            ui.kit.radio_row(mut v, "default", "The one Windows uses", chosen.len() == 0, .PickMicrophone(.None), .Dark)
+            for i in 0..s.microphones.len() {
+                v.row_ix(i, ui.Box {}) { mut v => ui.kit.radio_row(mut v, "one", s.microphones[i].name, at == .Some(i), .PickMicrophone(.Some(i)), .Dark) }
+            }
+        }
+        if chosen.len() > 0 && at.is_none() { v.text("gone", "The microphone you picked is not connected, so Vial uses the one Windows uses until it is back.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
     }
 }
 
@@ -253,7 +275,7 @@ priv fn files_row(c: clip.Settings, mut v: ui.View<Msg>) {
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", if c.folder.len() > 0 { c.folder.clone() } else { "Videos\\Vial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        button(mut v, "open", "Open", .Ghost, .OpenFolder)
+        button(mut v, "open", "Open", .Secondary, .OpenFolder)
         button(mut v, "change", "Change", .Secondary, .PickFolder)
     }
 }
@@ -289,6 +311,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         section(mut v, "sound", "Sound", "") { mut v =>
             ui.kit.switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound), .Dark)
             ui.kit.switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone), .Dark)
+            if c.microphone { microphones(s, mut v) }
             ui.kit.switch(mut v, "chime", "Play a sound when a clip is saved", c.chime, .Set(.Chime), .Dark)
         }
         section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, and for a screenshot. They work whatever window is in front.") { mut v =>

@@ -1,6 +1,10 @@
 /// The notification-area icon and the hidden window that requests arrive at.
 namespace recorder
 
+/// Letting go of the left or right mouse button on the icon.
+pub const CLICK: u64 = 0x202
+pub const RIGHT_CLICK: u64 = 0x205
+
 /// The hidden window's procedure. It holds no state: what the shell sends directly is posted
 /// back to the message loop, which has the state.
 @c_fn("vial_window_proc")
@@ -9,7 +13,14 @@ pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api }
     if msg >= 0xc000 { let _ = win.Api.post_message(hwnd, win.FROM_SHELL, msg.to_u64(), 0) }
     // Windows is shutting down or the user is signing out.
     if msg == 0x16 && w != 0 { let _ = win.Api.post_message(hwnd, win.ASK_QUIT, 0, 0) }
-    // Shell_NotifyIcon's callback arrives by SendNotifyMessage on some versions.
+    // The shell sends the icon's clicks straight here, past the message loop. Requests arrive here
+    // only while the menu is up, which has a loop of its own. Both close the menu and go in line.
+    let click = msg == win.FROM_TRAY && (l & 0xffff == CLICK || l & 0xffff == RIGHT_CLICK)
+    if click || msg >= win.ASK_CLIP && msg <= win.ASK_LIBRARY {
+        let _ = win.Api.end_menu()
+        let _ = win.Api.post_message(hwnd, msg, w, l)
+        return 0
+    }
     win.Api.def_window_proc(hwnd, msg, w, l)
 }
 
@@ -61,7 +72,7 @@ pub fn Tray.show(t: Tray, tip: str, healthy: bool, again: bool) needs { win.Os, 
 
 pub fn Tray.remove(t: Tray) needs { win.Os } { let _ = win.Api.notify_icon(2, t.data) }
 
-@derive(Copy, Eq) pub enum Choice { Nothing, Library, Clip { seconds: u32 }, Screenshot, Folder, Quit }
+@derive(Copy, Eq) pub enum Choice { Nothing, Library, Update, Clip { seconds: u32 }, Screenshot, Folder, Quit }
 
 /// Shows the menu at the pointer and waits for a choice.
 pub fn Tray.menu(t: Tray, longest: u32) -> Choice needs { win.Os } {
@@ -74,7 +85,10 @@ pub fn Tray.menu(t: Tray, longest: u32) -> Choice needs { win.Os } {
     }
     let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
-    let _ = win.Api.append_menu(menu, 0, 4, win.wide("Quit").view_of())
+    let _ = win.Api.append_menu(menu, 0, 5, win.wide("Update Vial").view_of())
+    let _ = win.Api.append_menu(menu, 0, 4, win.wide("Quit Vial").view_of())
+    // What a left click does, in bold.
+    let _ = win.Api.menu_default(menu, 1, 0)
     let at: [i32; 2] = [0, 0]
     let _ = win.Api.cursor_pos(mut at)
     // Without this the menu stays up when the user clicks elsewhere.
@@ -82,11 +96,14 @@ pub fn Tray.menu(t: Tray, longest: u32) -> Choice needs { win.Os } {
     // TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON
     let picked = win.Api.track_menu(menu, 0x182, at[0], at[1], 0, t.hwnd, 0)
     let _ = win.Api.destroy_menu(menu)
+    // Windows' own advice: lets the next click open the menu again at once.
+    let _ = win.Api.post_message(t.hwnd, 0, 0, 0)
     match picked {
         1 => .Library
         2 => .Folder
         3 => .Screenshot
         4 => .Quit
+        5 => .Update
         n if n > 100 => .Clip((n - 100).to_u32())
         _ => .Nothing
     }

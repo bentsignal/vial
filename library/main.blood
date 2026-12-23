@@ -10,22 +10,25 @@ pub fn main() -> u8 {
     provide { std.Unsafe } { provide { win.Api, win.Call, win.Notify, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         // One window. The mutex lasts until the process ends.
         let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialLibrary").view_of())
+        let args = std.os.args()
+        let update = args.len() > 0 && args[0] == "--update"
         if win.Api.last_error() == 183 {
             let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
+            if update { let _ = win.Api.set_prop(hwnd, win.wide(UPDATE).view_of(), 1) }
             if win.Api.is_iconic(hwnd) != 0 { let _ = win.Api.show_window(hwnd, 9) }
             let _ = win.Api.set_foreground(hwnd)
             return 0
         }
-        run()
+        run(update)
     } }
 }
 
-priv fn run() -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+priv fn run(update: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0) }
     let code: u8 = 0
     scope(max_concurrency = 2) {
         let worker = fork { work(d) }
-        code = window(d)
+        code = window(d, update)
         d.quit()
         worker.join_ok()
     }
@@ -35,7 +38,7 @@ priv fn run() -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, s
 }
 
 /// Shows the window until it is closed.
-priv fn window(d: Desk) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn window(d: Desk, update: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     // The folder picker and the shell want a single-threaded apartment.
     let _ = win.Api.co_initialize(0, 2)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -48,7 +51,8 @@ priv fn window(d: Desk) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std
     }
     d.add(.Scan { folder: s.folder() })
     s.waiting = 1
-    d.add(.Check { asked: false })
+    s.now = win.now()
+    if update { s.update_now(d) } else { d.add(.Check { asked: false }) }
     while !s.quitting {
         r.set_idle_wait_ms(s.patience())
         let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => draw(s, mut v) }, { mut s, move msg, mut _cmds => s.messages.push(msg) })
@@ -57,6 +61,7 @@ priv fn window(d: Desk) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std
             s.host = r.window_handle(ui.app.MAIN)
             let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
             win.set_window_icon(hwnd)
+            s.window = hwnd
             quicken_wheel(hwnd)
         }
         for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }

@@ -28,7 +28,7 @@ pub fn main() -> u8 {
         // One recorder per user. The handle stays open until the process ends.
         let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialRecorder").view_of())
         if win.Api.last_error() == 183 {
-            if first != "--background" { open_library() }
+            if first != "--background" { open_library("") }
             return 0
         }
         run(first != "--background")
@@ -67,10 +67,12 @@ pub fn set_autostart(on: bool) needs { win.Os } {
 }
 
 /// The library window is a separate program, so it costs nothing while it is closed.
-priv fn open_library() needs { win.Os } {
+priv fn open_library(args: str) needs { win.Os } {
+    // The user is at this program; let the window it opens come to the front.
+    let _ = win.Api.allow_foreground(0xffff_ffff)
     let me = win.program_path()
     let dir = me[0..me.len() - clip.program(me).len() - 4].clone()
-    win.open_path("${dir}VialLibrary.exe", "")
+    win.open_path("${dir}VialLibrary.exe", args)
 }
 
 priv fn run(show_library: bool) -> u8 needs { win.Os, Proc, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
@@ -85,7 +87,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, Proc, std.Unsafe, std.sys.
         wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
-    if show_library { open_library() }
+    if show_library { open_library("") }
     scope(max_concurrency = 4) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
@@ -118,7 +120,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
         match kind {
             win.ASK_CLIP => request(s, .Clip { id: w, seconds: l.to_u32(), at: win.now() })
             win.ASK_SCREENSHOT => request(s, .Screenshot(w))
-            win.ASK_LIBRARY => open_library()
+            win.ASK_LIBRARY => open_library("")
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = load_settings()
@@ -134,15 +136,21 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
             win.FROM_TRAY => {
                 let what = l & 0xffff
                 // Left click or double click; right click.
-                if what == 0x202 { open_library() }
-                if what == 0x205 {
+                if what == CLICK { open_library("") }
+                if what == RIGHT_CLICK {
                     let longest = s.control.with { mut c => c.settings.seconds }
                     match tray.menu(longest) {
-                        .Library => open_library()
+                        .Library => open_library("")
+                        .Update => open_library("--update")
                         .Clip(seconds) => request(s, .Clip { id: 0, seconds, at: win.now() })
                         .Screenshot => request(s, .Screenshot(0))
                         .Folder => { let dir = folder(s); let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(dir, "") }
-                        .Quit => break
+                        .Quit => {
+                            // WM_CLOSE: quitting means all of Vial, so its window goes too.
+                            let window = win.window_titled("BloodUiWindowClass", "Vial")
+                            if window != 0 { let _ = win.Api.post_message(window, 0x10, 0, 0) }
+                            break
+                        }
                         .Nothing => {}
                     }
                 }

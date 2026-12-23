@@ -1,5 +1,6 @@
 // Prints COM vtable slot numbers, IIDs and struct sizes from the Windows SDK
-// headers as Blood constants: clang tools/slots.c -o slots.exe && slots.exe
+// headers as Blood constants:
+//   clang tools/slots.c -fuse-ld=lld -lmfuuid -lstrmiids -lole32 -luuid -ldxguid -lwmcodecdspuuid -o slots.exe
 #define COBJMACROS
 #define CINTERFACE
 #define INITGUID
@@ -66,7 +67,7 @@ int main(void){
   SLOT(IShellItemImageFactory,GetImage);SLOT(IFileOpenDialog,Show);SLOT(IFileOpenDialog,SetOptions);SLOT(IFileOpenDialog,GetResult);SLOT(IShellItem,GetDisplayName);
   SLOT(IMFMediaEngineClassFactory,CreateInstance);
   SLOT(IMFMediaEngine,SetSource);SLOT(IMFMediaEngine,Load);SLOT(IMFMediaEngine,Play);SLOT(IMFMediaEngine,Pause);SLOT(IMFMediaEngine,IsPaused);SLOT(IMFMediaEngine,IsEnded);SLOT(IMFMediaEngine,GetCurrentTime);SLOT(IMFMediaEngine,SetCurrentTime);SLOT(IMFMediaEngine,GetDuration);SLOT(IMFMediaEngine,GetReadyState);SLOT(IMFMediaEngine,GetError);SLOT(IMFMediaEngine,GetNativeVideoSize);SLOT(IMFMediaEngine,SetVolume);SLOT(IMFMediaEngine,Shutdown);SLOT(IMFMediaEngine,TransferVideoFrame);SLOT(IMFMediaEngine,OnVideoStreamTick);SLOT(IMFMediaEngine,SetAutoPlay);SLOT(IMFMediaEngine,SetLoop);SLOT(IMFMediaEngineEx,SetCurrentTimeEx);
-  SLOT(IMMDeviceEnumerator,GetDefaultAudioEndpoint);SLOT(IMMDevice,Activate);SLOT(IMMDevice,GetId);
+  SLOT(IMMDeviceEnumerator,EnumAudioEndpoints);SLOT(IMMDeviceEnumerator,GetDefaultAudioEndpoint);SLOT(IMMDeviceEnumerator,GetDevice);SLOT(IMMDeviceCollection,GetCount);SLOT(IMMDeviceCollection,Item);SLOT(IMMDevice,OpenPropertyStore);SLOT(IMMDevice,GetState);SLOT(IPropertyStore,GetValue);SLOT(IMMDevice,Activate);SLOT(IMMDevice,GetId);
   SLOT(IAudioClient,Initialize);SLOT(IAudioClient,GetBufferSize);SLOT(IAudioClient,Start);SLOT(IAudioClient,Stop);SLOT(IAudioClient,GetService);SLOT(IAudioClient,GetMixFormat);
   SLOT(IAudioCaptureClient,GetBuffer);SLOT(IAudioCaptureClient,ReleaseBuffer);SLOT(IAudioCaptureClient,GetNextPacketSize);
   puts("");

@@ -68,12 +68,16 @@ pub shareable extern service Api {
     fn create_menu() -> u64 = "CreatePopupMenu";
     fn append_menu(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
     fn track_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu";
+    fn end_menu() -> i32 = "EndMenu";
+    fn menu_default(menu: u64, item: u32, by_position: u32) -> i32 = "SetMenuDefaultItem";
+    fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow";
     fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
     fn icon_from_bytes(@ptr bits: [u8], size: u32, is_icon: i32, version: u32, w: i32, h: i32, flags: u32) -> u64 = "CreateIconFromResourceEx";
     fn system_metric(index: i32) -> i32 = "GetSystemMetrics";
     fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
     fn call_window_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "CallWindowProcW";
     fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW";
+    fn remove_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
     fn get_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW";
     fn send_message(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW";
 

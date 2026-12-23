@@ -1,5 +1,5 @@
 /// The sound task: mixes the output and microphone and keeps AAC in the ring. It follows the
-/// default devices as they change, and records silence when there are none, so sound and video
+/// devices as they come, go and change, and records silence when there are none, so sound and video
 /// always line up.
 namespace recorder
 
@@ -19,12 +19,12 @@ pub fn sound_task(s: Shared) needs { win.Os, std.Unsafe } {
 /// A device that is recorded while `wanted`, reopened when it changes or fails.
 priv struct Input_ { output: bool, listener: Option<win.Listener> = .None }
 
-priv fn Input_.check(mut i: Input_, wanted: bool) needs { win.Os, std.Unsafe } {
-    let id = if wanted { win.default_device_id(i.output) } else { "" }
+priv fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, std.Unsafe } {
+    let id = if wanted { win.current_device(i.output, device) } else { "" }
     let same = if i.listener is .Some(l) { l.device == id } else { id.len() == 0 }
     if same { return }
     i.shut()
-    if id.len() > 0 { i.listener = try { .Some(win.Listener.open(i.output)?) } catch { win.Error { .. } => .None } }
+    if id.len() > 0 { i.listener = try { .Some(win.Listener.open(i.output, device)?) } catch { win.Error { .. } => .None } }
 }
 
 priv fn Input_.drain(mut i: Input_, mut mix: win.Mix) needs { win.Os, std.Unsafe } {
@@ -54,10 +54,10 @@ priv fn listen(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, stop) = s.control.with { mut c => (c.settings.sound, c.settings.microphone, c.quit) }
+                let (sound, mic, device, stop) = s.control.with { mut c => (c.settings.sound, c.settings.microphone, c.settings.microphone_id.clone(), c.quit) }
                 if stop { break }
-                output.check(sound)
-                microphone.check(mic)
+                output.check(sound, "")
+                microphone.check(mic, device)
             }
             output.drain(mut mix)
             microphone.drain(mut mix)
