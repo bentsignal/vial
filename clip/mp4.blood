@@ -11,8 +11,19 @@ priv const TICKS: i64 = 10_000_000
 @derive(Copy, Eq) pub enum Media { Video, Audio }
 
 /// A block's frames, without their bytes. Those start at `offset` in the file they
-/// are read from, or in block number `block` of a ring.
-pub struct Chunk { pub start: i64, pub samples: Vec<Sample>, pub bytes: u64, pub offset: u64 = 0, pub block: u64 = 0 }
+/// are read from, or in block number `block` of a ring. A `silent` one has them in `silence`.
+pub struct Chunk { pub start: i64, pub samples: Vec<Sample>, pub bytes: u64, pub offset: u64 = 0, pub block: u64 = 0, pub silent: bool = false }
+
+/// An AAC frame of silence, and how many of them one chunk has at most: a second.
+priv const SILENT: [u8; 6] = [0x21, 0x10, 0, 0, 0, 0x1c]
+pub const QUIET: u64 = 47
+
+/// The bytes of a silent chunk of `frames`.
+pub fn silence(frames: u64) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity(frames * 6)
+    for _ in 0..frames { o.push_bytes(SILENT) }
+    o
+}
 
 pub struct Stream {
     pub media: Media
@@ -488,8 +499,10 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     for s in move m.streams {
         let stream = s
         let chunks = std.mem.take(mut stream.chunks)
+        // Sound from where the picture's first keyframe is, not only from where the clip starts.
+        let begin = if out.streams.len() > 0 { if out.streams[0].chunks.len() > 0 { std.num.min(from, out.streams[0].chunks[0].start) } else { from } } else { from }
         let first: u64 = 0
-        for i in 1..chunks.len() { if chunks[i].start <= from { first = i } }
+        for i in 1..chunks.len() { if chunks[i].start <= begin { first = i } }
         for i in first..chunks.len() {
             let c = chunks[i].clone()
             // Later chunks and frames never show; dropping them is what frees the space.
@@ -507,10 +520,16 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
 
 /// Starts the sound where the picture's first keyframe is. Players that ignore edit lists, as
 /// Windows' own do, then show a moment too much at the start but keep sound and picture together.
+/// Sound frames follow each other without times of their own, so where some are missing, at the start
+/// or after the computer slept, silent ones take their place.
 priv fn Movie.align(mut m: Movie) {
     if m.streams.len() < 2 || m.streams[0].chunks.len() == 0 { return }
     let start = m.streams[0].chunks[0].start
     let chunks = std.mem.take(mut m.streams[1].chunks)
+    let rate = m.streams[1].rate.to_i64()
+    // Until when there is sound, in its own samples.
+    let clock = scale(start, rate)
+    let begun = false
     for c in move chunks {
         let c = move c
         let skip: u64 = 0
@@ -523,6 +542,18 @@ priv fn Movie.align(mut m: Movie) {
         if skip == c.samples.len() { continue }
         c.start = c.samples[skip].at
         c.samples = c.samples[skip..c.samples.len()].to_vec()
+        let at = scale(c.start, rate)
+        // At the start the picture must not be first; later, whatever is nearest.
+        let missing = std.num.max((at - clock + if begun { 512 } else { 1023 }) / 1024, 0)
+        if !begun { clock = at - missing * 1024; begun = true }
+        while missing > 0 {
+            let n = std.num.min(missing, QUIET.to_i64())
+            let samples = [Sample { at: (clock + i * 1024) * TICKS / rate, size: 6 } for i in 0..n]
+            m.streams[1].chunks.push(Chunk { start: samples[0].at, samples, bytes: n.to_u64() * 6, silent: true })
+            clock += n * 1024
+            missing -= n
+        }
+        clock += c.samples.len().to_i64() * 1024
         m.streams[1].chunks.push(move c)
     }
 }
@@ -609,4 +640,33 @@ test "a cut starts the sound with the first picture" {
     let first = m.streams[1].chunks[0]
     assert first.start <= 2 * TICKS && first.start > 2 * TICKS - 1024 * TICKS / 48_000
     assert first.samples[0].at == first.start && first.bytes == first.samples.len() * 2 && first.offset == (47 - first.samples.len()) * 2
+}
+
+test "sound that starts late or stops for a while is filled with silence" {
+    let whole = sample_movie()
+    // Nothing before the third second, and half a second missing after it.
+    let _ = whole.streams[1].chunks.remove(0)?
+    let _ = whole.streams[1].chunks.remove(0)?
+    for c in 1..3u64 { whole.streams[1].chunks[c].start += TICKS / 2; for i in 0..47u64 { whole.streams[1].chunks[c].samples[i].at += TICKS / 2 } }
+    let m = whole.cut(TICKS * 3 / 2, 5 * TICKS)
+    assert m.streams[0].chunks[0].start == TICKS
+    let sound = m.streams[1].chunks
+    assert sound[0].silent && sound[0].bytes == silence(sound[0].samples.len()).len()
+    assert sound[0].start <= TICKS && sound[0].start > TICKS - 1024 * TICKS / 48_000
+    // Counting frames now says when each is heard.
+    let frames: i64 = 0
+    for c in sound {
+        let off = c.start - (sound[0].start + frames * 1024 * TICKS / 48_000)
+        assert off < 512 * TICKS / 48_000 + 10 && off > -512 * TICKS / 48_000 - 10
+        frames += c.samples.len().to_i64()
+    }
+}
+
+test "sound is kept back to the keyframe, though the clip starts later" {
+    let whole = sample_movie()
+    // The sound's blocks start a little after the picture's.
+    for c in 0..5u64 { whole.streams[1].chunks[c].start += TICKS / 5; for i in 0..47u64 { whole.streams[1].chunks[c].samples[i].at += TICKS / 5 } }
+    let m = whole.cut(TICKS * 5 / 2, TICKS * 7 / 2)
+    let first = m.streams[1].chunks[0]
+    assert !first.silent && first.start <= 2 * TICKS && first.start > 2 * TICKS - 1024 * TICKS / 48_000
 }

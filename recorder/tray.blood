@@ -119,7 +119,7 @@ pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { w
 
 /// The hotkey that does the same, for the right of the menu.
 priv fn shortcut(s: clip.Settings, seconds: u32) -> str {
-    for h in s.hotkeys { if h.seconds == seconds && h.key != 0 && !h.record { return "\t${h.name()}" } }
+    for h in s.hotkeys { if h.seconds == seconds && h.key != 0 && h.saves() { return "\t${h.name()}" } }
     ""
 }
 

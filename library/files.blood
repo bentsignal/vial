@@ -134,7 +134,7 @@ priv fn trim_file(path: str, from: f64, to: f64) -> str needs { std.sys.Fs } fai
         std.sys.Fs.write_all(out, m.header(order))?
         for p in order {
             let c = m.streams[p.stream].chunks[p.chunk]
-            std.sys.Fs.write_all(out, read_part(source, c.offset, c.bytes)?)?
+            std.sys.Fs.write_all(out, if c.silent { clip.silence(c.samples.len()) } else { read_part(source, c.offset, c.bytes)? })?
         }
         true
     } catch { std.sys.IoError { .. } => false }

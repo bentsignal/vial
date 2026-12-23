@@ -1,16 +1,35 @@
-/// What happened in a game while it was recorded, as the game itself reports it. Counter-Strike does
+/// Moments in a recording: those the user marks, and what happened in a game, as the game itself reports it. Counter-Strike does
 /// that through Valve's Game State Integration: a file in its `cfg` folder names an address, and
 /// the game posts its state there whenever it changes.
 namespace clip
 
-@derive(Copy, Eq) pub enum What { Kill, Headshot, Assist, Death }
+@derive(Copy, Eq) pub enum What {
+    Kill, Headshot, Assist, Death
+    /// The user pressed a key for it.
+    Own
+}
 
 /// `at` is on the recording's clock, or from the start of a clip that was read from a file.
 @derive(Copy, Eq) pub struct Mark { pub at: i64, pub what: What }
 
 /// How a file numbers them. New ones go at the end.
-pub fn What.number(w: What) -> u32 { match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3 } }
-pub fn what_of(n: u32) -> Option<What> { match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), _ => .None } }
+pub fn What.number(w: What) -> u32 { match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4 } }
+pub fn what_of(n: u32) -> Option<What> { match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), 4 => .Some(.Own), _ => .None } }
+
+/// Adds a mark to those of the last quarter of an hour. Each is later than the one before, so whoever
+/// follows them misses none.
+pub fn add_mark(mut marks: Vec<Mark>, m: Mark) {
+    let after = if marks.len() > 0 { marks[marks.len() - 1].at + 1 } else { m.at }
+    marks.push(Mark { at: std.num.max(m.at, after), what: m.what })
+    marks.retain({ x => m.at - x.at < 900 * SECOND })
+}
+
+/// How many the user made.
+pub fn own_marks(marks: [Mark]) -> u64 {
+    let n: u64 = 0
+    for m in marks { if m.what == .Own { n += 1 } }
+    n
+}
 
 pub fn kills(marks: [Mark]) -> u64 {
     let n: u64 = 0
@@ -151,6 +170,17 @@ test "kills, headshots and deaths are noticed once each" {
     assert m.hear(said("1", 11, 2, 5, 100, 1), 9) == [Mark { at: 9, what: .Headshot }]
     assert m.hear(said("1", 11, 2, 6, 0, 1), 10) == [Mark { at: 10, what: .Death }]
     assert m.hear(said("1", 11, 2, 6, 0, 1), 11).len() == 0
+}
+
+test "marks keep their order and go after a quarter of an hour" {
+    let marks: Vec<Mark> = []
+    add_mark(mut marks, Mark { at: 100, what: .Own })
+    // The game's report was on its way when the key was pressed.
+    add_mark(mut marks, Mark { at: 90, what: .Kill })
+    assert marks == [Mark { at: 100, what: .Own }, Mark { at: 101, what: .Kill }]
+    assert own_marks(marks) == 1 && kills(marks) == 1 && what_of(What.Own.number()) == .Some(.Own)
+    add_mark(mut marks, Mark { at: 900 * SECOND + 100, what: .Own })
+    assert marks.len() == 2
 }
 
 test "a new match on the same map is not a pile of deaths" {

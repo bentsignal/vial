@@ -15,6 +15,10 @@ This repository is public. Keep names, machine paths and keys out of it.
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
 - A press is answered with a sound at once, before anything is saved.
 - Vial's own sounds are not in clips (`Echo` in `win/audio.blood`).
+- Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
+  `Listener` makes up for it. Try at 30 % volume too.
+- Sound and picture start together in the file, without its edit list: Windows' player ignores that
+  (`Movie.align`).
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
@@ -36,7 +40,8 @@ plugin can be older than the app, so keep the message numbers and the page's lay
 
 Kills and deaths come from Counter-Strike's Game State Integration: the recorder puts
 `gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1 port 47625
-(`recorder/marks.blood`, `clip/marks.blood`). They are kept in the MP4 itself, in `moov/udta/vial`. To try it
+(`recorder/marks.blood`, `clip/marks.blood`). They are kept in the MP4 itself, in `moov/udta/vial`,
+with the marks the user makes. To try it
 without the game, post reports like those in the tests to that port.
 
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows

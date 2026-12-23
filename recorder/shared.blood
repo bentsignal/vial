@@ -21,7 +21,7 @@ pub struct Control {
     pub gpu: Option<win.Gpu> = .None
     /// The process of the game that is recorded, or 0.
     pub game: u32 = 0
-    /// What happened in the game lately, the map it is on, and when it last said so.
+    /// What the user marked and what happened in the game lately, the map it is on, and when it last said so.
     pub marks: Vec<clip.Mark> = []
     pub place: str = ""
     pub heard: i64 = 0

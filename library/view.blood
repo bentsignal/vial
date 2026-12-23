@@ -23,6 +23,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
             }
         }
         if s.menu is .Some(m) { menu(s, m, mut v) }
+        if s.filtering { filter(s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
         if s.notice.len() > 0 { notice(s.notice, mut v) }
     }
@@ -116,6 +117,49 @@ priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger:
     }
 }
 
+/// Where the button for the marks is: after the ones for playing and the volume.
+priv const FILTER_LEFT: f32 = EDGE + 32.0 * 2.0 + 100.0 + 8.0 * 3.0
+
+/// Which marks to show, above its button.
+priv fn filter(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.stack("filter", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Filter)
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, .Filter)
+        v.col("place", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: FILTER_LEFT, top: 0.0, right: 0.0, bottom: 62.0 } }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true, blocks_input: true, radius: 8.0, pad: ui.Insets.all(4.0), bg: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0))
+                border_w: 1.0, border: .Some(t.border), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
+            })
+            v.col("panel", ui.Box { w: .Fixed(MENU_W), h: .Hug, style: panel }) { mut v =>
+                for (what, label) in [(clip.What.Own, "My markers"), (clip.What.Kill, "Kills"), (clip.What.Assist, "Assists"), (clip.What.Death, "Deaths")] {
+                    filter_row(mut v, what, label, s.settings.shows(what))
+                }
+            }
+        }
+    }
+}
+
+priv fn filter_row(mut v: ui.View<Msg>, what: clip.What, label: str, on: bool) {
+    let t = ui.Theme.dark()
+    let ink = if on { t.text } else { t.subtle }
+    v.stack(label, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(0x45454c, 1.0)) })
+        v.button_box("hit", if on { "Hide ${label}" } else { "Show ${label}" }, .Fill, .Fill, hit, .Show(what))
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.stack("tick", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+                if on { v.system_symbol("icon", "checkmark", 16.0, 13.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
+            }
+            v.text("label", label, v.style(text_style(13.0, ui.FACE_REGULAR, ink)))
+            v.space()
+            mark_icon(mut v, what, if on { mark_ink(what) } else { t.subtle })
+        }
+    }
+}
+
 priv fn notice(text: str, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(20.0) })
@@ -190,7 +234,7 @@ priv fn selection(s: State, mut v: ui.View<Msg>) {
 
 /// How to save the first clip.
 priv fn how_to(c: clip.Settings) -> str {
-    for h in c.hotkeys { if h.seconds > 0 && h.key != 0 && !h.record { return "Press ${h.name()} to save the last ${spelled(h.seconds)}." } }
+    for h in c.hotkeys { if h.seconds > 0 && h.key != 0 && h.saves() { return "Press ${h.name()} to save the last ${spelled(h.seconds)}." } }
     "Add a hotkey in Settings, or right-click Vial by the clock."
 }
 
@@ -221,7 +265,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
         }
         if o.item.video {
             v.col("times", ui.Box { gap: 6.0 }) { mut v =>
-                if marked { events(o, room_w, mut v) }
+                if marked { events(o, s.settings, room_w, mut v) }
                 timeline(o, room_w, mut v)
             }
         }
@@ -231,6 +275,10 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
                 let volume = s.settings.player_volume
                 glyph_button(mut v, "mute", if volume > 0 { "Mute" } else { "Unmute" }, if volume == 0 { "\u{e74f}" } else if volume < 50 { "\u{e993}" } else { "\u{e767}" }, .Mute)
                 ui.kit.slider(mut v, "volume", "Volume", volume.to_f32(), ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 5.0, width: 100.0 }, .Dark, { n => .Volume(n.to_u32()) })
+                if marked {
+                    if room_w < 900.0 { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
+                    else { button(mut v, "marks", "Markers", .Secondary, .Filter) }
+                }
                 v.text("time", "${clock(o.at)} of ${clock(o.item.seconds)}", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
             }
             v.space()
@@ -266,18 +314,29 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
 
 priv const EVENT: f32 = 22.0
 
-/// What happened in the game, above the moment it did. Pressing one plays from just before it.
-priv fn events(o: Opened, w: f32, mut v: ui.View<Msg>) {
+priv fn mark_ink(what: clip.What) -> ui.Color {
+    let t = ui.Theme.dark()
+    match what { .Kill | .Headshot => t.accent, .Assist => t.muted, .Death => t.text, .Own => ui.Color.from_rgb(0xffc24d, 1.0) }
+}
+
+priv fn mark_icon(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color) {
+    if what == .Death { v.system_symbol("icon", "\u{1f480}", 20.0, 15.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
+    else { v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => event_icon(what, ink, mut c) } }
+}
+
+/// What happened, above the moment it did. Pressing one plays from just before it. The user's own marks
+/// come last, on top of the game's.
+priv fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let length = std.num.max(o.item.seconds, 0.001)
     v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
-        for i in 0..o.item.marks.len() {
+        let order: Vec<u64> = []
+        for own in [false, true] { for i in 0..o.item.marks.len() { let what = o.item.marks[i].what; if (what == .Own) == own && settings.shows(what) { order.push(i) } } }
+        for i in order {
             let m = o.item.marks[i]
             let at = m.at.to_f64() / 10_000_000.0
             let x = std.num.clamp((at / length).to_f32() * w - EVENT / 2.0, 0.0, w - EVENT)
-            let (label, ink) = match m.what {
-                .Kill => ("Kill", t.accent), .Headshot => ("Headshot", t.accent), .Assist => ("Assist", t.muted), .Death => ("Death", t.text)
-            }
+            let label = match m.what { .Kill => "Kill", .Headshot => "Headshot", .Assist => "Assist", .Death => "Death", .Own => "Marker" }
             v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
                 v.spacer("before", .Fixed(x), .Fill)
                 v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
@@ -285,8 +344,7 @@ priv fn events(o: Opened, w: f32, mut v: ui.View<Msg>) {
                     v.button_box("hit", "${label} at ${clock(at)}", .Fill, .Fill, hit, .Jump((at - 2.0).to_f32()))
                     v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        if m.what == .Death { v.system_symbol("icon", "\u{1f480}", 20.0, 15.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
-                        else { v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => event_icon(m.what, ink, mut c) } }
+                        mark_icon(mut v, m.what, mark_ink(m.what))
                     }
                 }
             }
@@ -294,10 +352,16 @@ priv fn events(o: Opened, w: f32, mut v: ui.View<Msg>) {
     }
 }
 
-/// A crosshair for a kill, with a dot for a headshot, and a plus for an assist.
+/// A crosshair for a kill, with a dot for a headshot, a plus for an assist, and a
+/// bookmark for the user's own.
 priv fn event_icon(what: clip.What, ink: ui.Color, mut c: ui.canvas.Ctx) {
     let pen = ui.canvas.StrokeStyle { ink, width: 2.0 }
     if what == .Assist { c.line(pt(4.0, 9.0), pt(14.0, 9.0), pen); c.line(pt(9.0, 4.0), pt(9.0, 14.0), pen); return }
+    if what == .Own {
+        let corners = [pt(4.5, 2.0), pt(13.5, 2.0), pt(13.5, 15.5), pt(9.0, 11.5), pt(4.5, 15.5), pt(4.5, 2.0)]
+        for i in 1..corners.len() { c.line(corners[i - 1], corners[i], pen) }
+        return
+    }
     c.arc(pt(9.0, 9.0), 5.5, 0.0, 6.2832, pen)
     for (dx, dy) in [(0.0f32, -1.0f32), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] { c.line(pt(9.0 + dx * 3.5, 9.0 + dy * 3.5), pt(9.0 + dx * 8.5, 9.0 + dy * 8.5), pen) }
     if what == .Headshot { c.arc(pt(9.0, 9.0), 1.0, 0.0, 6.2832, pen) }
@@ -382,11 +446,11 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let h = s.settings.hotkeys[k]
     let choosing = s.choosing == .Some(k)
-    let labels: Vec<str> = ["Record", "Screenshot"]
-    let values: Vec<u32> = [RECORD, 0]
+    let labels: Vec<str> = ["Record", "Marker", "Screenshot"]
+    let values: Vec<u32> = [RECORD, MARK, 0]
     for n in [10u32, 30, 60, 120, 300, 600] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
     // Longer than Vial holds: it saves all there is.
-    let does = if h.record { RECORD } else { std.num.min(h.seconds, s.settings.seconds) }
+    let does = if h.record { RECORD } else if h.mark { MARK } else { std.num.min(h.seconds, s.settings.seconds) }
     if !values.any({ n => n == does }) { labels.push(short(does)); values.push(does) }
     v.row_ix(k, ui.Box { align: .Center, h: .Fixed(48.0), gap: 10.0, pad: ROW }) { mut v =>
         let keys = v.style(ui.Style {
@@ -535,10 +599,10 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             ui.kit.switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound), .Dark)
             ui.kit.switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone), .Dark)
             if c.microphone { microphones(s, mut v) }
-            sound_row(mut v, "clip", "Sound for clips and recordings", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
+            sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }
-        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, and to record, which is red while Vial records. They work whatever window is in front.") { mut v =>
+        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which is red while Vial records. They work whatever window is in front.") { mut v =>
             deck_row(mut v)
         }
         section(mut v, "files", "Files", "") { mut v =>

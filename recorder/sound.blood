@@ -23,7 +23,7 @@ pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
 /// A device that is recorded while `wanted`, reopened when it changes or fails.
 priv struct Input_ { output: bool, listener: Option<win.Listener> = .None }
 
-priv fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, std.Unsafe } {
+priv fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
     let id = if wanted { win.current_device(i.output, device) } else { "" }
     let same = if i.listener is .Some(l) { l.device == id } else { id.len() == 0 }
     if same { return }

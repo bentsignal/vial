@@ -34,6 +34,26 @@ pub struct Settings {
     pub open_after: bool = false
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100
+    /// Which marks the library shows under a clip.
+    pub show_own: bool = true
+    pub show_kills: bool = true
+    pub show_assists: bool = true
+    pub show_deaths: bool = true
+}
+
+/// Whether the library shows such marks.
+pub fn Settings.shows(s: Settings, what: What) -> bool {
+    match what { .Own => s.show_own, .Kill | .Headshot => s.show_kills, .Assist => s.show_assists, .Death => s.show_deaths }
+}
+
+/// Shows such marks, or not.
+pub fn Settings.toggle_shown(mut s: Settings, what: What) {
+    match what {
+        .Own => s.show_own = !s.show_own
+        .Kill | .Headshot => s.show_kills = !s.show_kills
+        .Assist => s.show_assists = !s.show_assists
+        .Death => s.show_deaths = !s.show_deaths
+    }
 }
 
 /// Settings that go well together, for those who would rather not choose each.
@@ -111,6 +131,14 @@ test "a clip's size follows the settings" {
     s.height = 720
     s.fps = 30
     assert s.megabytes(60, 2560, 1440) == 457
+}
+
+test "marks are shown until they are turned off" {
+    let s = Settings.read("{}")
+    assert s.shows(.Own) && s.shows(.Headshot)
+    s.toggle_shown(.Kill)
+    let again = Settings.read(std.json.encode(s))
+    assert !again.shows(.Kill) && !again.shows(.Headshot) && again.shows(.Own) && again.shows(.Death)
 }
 
 test "sounds that were off stay off" {

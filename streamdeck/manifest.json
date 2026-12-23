@@ -4,7 +4,7 @@
   "Name": "Vial",
   "Version": "0.0.0.0",
   "Author": "bentsignal",
-  "Description": "Clip the last seconds or minutes of your game or desktop, record for as long as you like, or take a screenshot, with Vial.",
+  "Description": "Clip the last seconds or minutes of your game or desktop, record for as long as you like, mark moments, or take a screenshot, with Vial.",
   "URL": "https://github.com/bentsignal/vial",
   "Category": "Vial",
   "CategoryIcon": "images/category",
@@ -103,6 +103,22 @@
         {
           "Name": "Recording",
           "Image": "images/recording",
+          "ShowTitle": true
+        }
+      ]
+    },
+    {
+      "UUID": "com.bentsignal.vial.mark",
+      "Name": "Marker",
+      "Icon": "images/flag",
+      "Tooltip": "Marks this moment, so you find it in your clips and recordings",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "images/mark",
           "ShowTitle": true
         }
       ]

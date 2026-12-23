@@ -11,6 +11,8 @@ written in [Blood](https://blood-lang.org).
   start with; set as many as you like in Settings.
 - It also records from start to stop, for as long as you like: with Alt + F8, the button in the window or
   the icon by the clock. You can save clips meanwhile.
+- Alt + F5 marks a moment. The clips and recordings that hold it show the mark under the picture, to jump
+  to or cut around, and you choose which kinds of marks to see.
 - Stream Deck buttons do the same without pressing any keys, and the one that records is red while it does.
   Settings has a button that adds them.
 - The history is held in memory, encoded by the graphics card. Nothing is written to the disk until
@@ -22,4 +24,4 @@ written in [Blood](https://blood-lang.org).
 - Clips are ordinary MP4 files in `Videos\Vial`, in a folder for each game.
 - New versions show up as a button in the window.
 
-From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to start and stop, `Vial.exe quit`.
+From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to start and stop, `Vial.exe mark`, `Vial.exe quit`.

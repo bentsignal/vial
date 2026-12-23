@@ -99,6 +99,27 @@ def record(on):
 both(record(False), "record", 72)
 both(record(True), "recording", 72)
 
+def bookmark(d, l, t, w, fill):
+    """What marks a moment, `w` wide."""
+    d.polygon([(l, t), (l + w, t), (l + w, t + w * 1.45), (l + w / 2, t + w * 1.05), (l, t + w * 1.45)], fill=fill)
+
+def mark():
+    im = vial()
+    shade = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    bookmark(ImageDraw.Draw(shade), 340, 490, 344, (0, 0, 0, 255))
+    im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(34)))
+    bookmark(ImageDraw.Draw(im), 372, 510, 280, WHITE)
+    return im
+
+both(mark(), "mark", 72)
+
+def flag():
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    bookmark(ImageDraw.Draw(im), 232, 112, 560, WHITE)
+    return im
+
+both(flag(), "flag", 20)
+
 def dot():
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)

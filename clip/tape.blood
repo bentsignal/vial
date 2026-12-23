@@ -130,7 +130,7 @@ pub fn Tape.end(t: Tape) -> i64 {
 
 /// What finishes the file.
 pub struct Ending {
-    /// Goes to `Tape.size`, where the pieces end.
+    /// Goes to `Tape.size`, where the pieces end. A second of silence comes first.
     pub moov: Vec<u8>
     /// Then this goes to `at`, and the file is whole.
     pub at: u64
@@ -149,11 +149,13 @@ pub fn Tape.finish(move t: Tape, to: i64) -> Option<Ending> {
     let m = (move m).cut(from, to)
     if m.streams[0].chunks.len() == 0 { return .None }
     if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
-    let offsets: Vec<Vec<u64>> = [[c.offset for c in s.chunks] for s in m.streams]
-    let moov: Vec<u8> = []
-    m.index(offsets, size > 0xf000_0000, mut moov)
+    // All silence is the same second of it, behind the last piece.
+    let offsets: Vec<Vec<u64>> = [[if c.silent { size } else { c.offset } for c in s.chunks] for s in m.streams]
+    let moov = silence(QUIET)
+    let end = size + moov.len()
+    m.index(offsets, end > 0xf000_0000, mut moov)
     let length: Vec<u8> = []
-    length.push_u64_be(size - data)
+    length.push_u64_be(end - data)
     .Some(Ending { moov, at: data + 8, length })
 }
 
@@ -166,7 +168,7 @@ priv fn sample_tape() -> (Vec<u8>, Tape) fails { BadMovie } {
         let v = Block { start }
         for k in 0..60i64 { v.samples.push(Sample { at: start + k * SECOND / 60, size: 2 }); v.data.push(i.to_u8()); v.data.push(k.to_u8()) }
         let a = Block { start }
-        for k in 0..46i64 { a.samples.push(Sample { at: start + k * 1024 * SECOND / 48_000, size: 1 }); a.data.push(k.to_u8()) }
+        for k in 0..47i64 { a.samples.push(Sample { at: start + k * 1024 * SECOND / 48_000, size: 1 }); a.data.push(k.to_u8()) }
         let piece: Vec<u8> = []
         tape_piece(.Video, v, mut piece)
         pieces.push(piece)

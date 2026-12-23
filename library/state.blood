@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart,
-    /// What a hotkey does: the length of a clip, 0 for a screenshot, or `RECORD`.
+    /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
 
@@ -36,6 +36,10 @@ pub enum Msg {
     /// How loud clips play here, in percent.
     Volume { v: u32 }
     Mute
+    /// Opens the choice of marks to show, or closes it.
+    Filter
+    /// Shows this kind of marks, or not.
+    Show { what: clip.What }
     Nudge { by: f32 }
     From { at: f32 }
     To { at: f32 }
@@ -68,6 +72,8 @@ pub enum Msg {
 
 /// Stands for a recording where others have a clip's length.
 pub const RECORD: u32 = 0xffff_ffff
+/// The same for marking a moment.
+pub const MARK: u32 = 0xffff_fffe
 
 /// A clip or screenshot's thumbnail, once it has one.
 pub struct Thumb { pub path: str, pub image: ui.ImageId = ui.ImageId.none(), pub w: u32 = 0, pub h: u32 = 0 }
@@ -120,6 +126,8 @@ pub struct State {
     /// The paths of the selected clips, in the order they were picked.
     pub selected: Vec<str> = []
     pub menu: Option<Menu> = .None
+    /// Whether the choice of marks to show is open.
+    pub filtering: bool = false
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
@@ -242,6 +250,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
     s.menu = .None
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
+        .Filter => s.filtering = !s.filtering
+        .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
             s.close_clip()
             s.selected = []
@@ -319,7 +329,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
                     let h = s.settings.hotkeys[index]
                     h.record = seconds == RECORD
-                    if !h.record { h.seconds = seconds }
+                    h.mark = seconds == MARK
+                    if h.saves() { h.seconds = seconds }
                     s.settings.hotkeys[index] = h
                 }
                 .KeyGone(index) => s.drop_hotkey(index)
@@ -334,7 +345,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .AddKey => {
             // Another length than the ones there are.
             let seconds: u32 = 30
-            for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n && !h.record }) { seconds = n; break } }
+            for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n && h.saves() }) { seconds = n; break } }
             s.settings.hotkeys.push(clip.Hotkey { seconds })
             s.start_choosing(s.settings.hotkeys.len() - 1)
         }
@@ -644,6 +655,7 @@ pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    s.filtering = false
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         if o.player is .Some(p) { p.close() }

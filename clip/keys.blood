@@ -12,6 +12,8 @@ pub struct Hotkey {
     pub seconds: u32 = 30
     /// It starts a recording, or stops it, whatever `seconds` says.
     pub record: bool = false
+    /// It marks the moment.
+    pub mark: bool = false
 }
 
 pub const ALT: u32 = 1
@@ -21,8 +23,11 @@ pub const WIN: u32 = 8
 
 /// What new installations start with: keys that games and other recorders leave alone.
 pub fn first_hotkeys() -> Vec<Hotkey> {
-    [Hotkey { key: 0x75, with: ALT, seconds: 30 }, Hotkey { key: 0x76, with: ALT, seconds: 0 }, Hotkey { key: 0x77, with: ALT, record: true }]
+    [Hotkey { key: 0x75, with: ALT, seconds: 30 }, Hotkey { key: 0x76, with: ALT, seconds: 0 }, Hotkey { key: 0x77, with: ALT, record: true }, Hotkey { key: 0x74, with: ALT, mark: true }]
 }
+
+/// Whether it saves something, as `seconds` says.
+pub fn Hotkey.saves(h: Hotkey) -> bool { !h.record && !h.mark }
 
 /// `Ctrl + Alt + F8`
 pub fn Hotkey.name(h: Hotkey) -> str {

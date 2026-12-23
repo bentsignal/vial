@@ -66,8 +66,7 @@ priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoEr
         s.control.with { mut c =>
             c.place = game.place.clone()
             c.heard = at
-            for m in news { c.marks.push(m) }
-            c.marks.retain({ m => at - m.at < 900 * clip.SECOND })
+            for m in news { clip.add_mark(mut c.marks, m) }
         }
     }
 }

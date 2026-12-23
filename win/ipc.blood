@@ -10,15 +10,17 @@ pub const ASK_SCREENSHOT: u32 = 0x8002
 pub const ASK_RELOAD: u32 = 0x8003
 pub const ASK_QUIT: u32 = 0x8004
 pub const ASK_LIBRARY: u32 = 0x8005
-/// Plays the sound of a clip (`l` is 0), a screenshot (1), or the start (2) or end (3) of a recording.
+/// Plays the sound of a clip (`l` is 0), a screenshot (1), the start (2) or end (3) of a recording, or a mark (4).
 pub const ASK_SOUND: u32 = 0x8006
 /// Lets go of the hotkeys for `l` milliseconds, so that one can be pressed to choose it.
 pub const ASK_KEYS: u32 = 0x8007
 /// Records from now until told to stop: `l` is 1 to start, 2 to stop, and 0 for the other of what
 /// it does now. The page's `Recording` answers, not the request number.
 pub const ASK_RECORD: u32 = 0x8008
+/// Marks this moment in what is recorded. Nothing answers.
+pub const ASK_MARK: u32 = 0x8009
 /// The last of the requests.
-pub const ASK_LAST: u32 = ASK_RECORD
+pub const ASK_LAST: u32 = ASK_MARK
 /// The tray icon's own messages, passed on by the window procedure.
 pub const FROM_TRAY: u32 = 0x8010
 pub const FROM_SHELL: u32 = 0x8011

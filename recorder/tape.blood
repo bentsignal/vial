@@ -67,8 +67,7 @@ priv fn film(s: Shared, from: i64) -> Option<i64> needs { win.Os, std.Unsafe, st
     while first.is_none() {
         first = s.ring.with { mut r =>
             if r.newest() < from || r.video.blocks.is_empty() { Option<(Reached, Vec<u8>)>.None } else {
-                let (video, _) = r.video.covering(from)
-                let (audio, _) = r.audio.covering(from)
+                let (video, audio) = r.covering(from)
                 .Some((Reached { video, audio, starts: r.starts }, clip.tape_head(r.format, win.AAC_CONFIG, from)))
             }
         }

@@ -2,22 +2,23 @@
 namespace recorder
 
 /// Copies of the sounds, never freed: Windows plays from this memory.
-@derive(Copy) pub struct Chimes { shutter: u64, drop: u64, start: u64, stop: u64 }
+@derive(Copy) pub struct Chimes { shutter: u64, drop: u64, start: u64, stop: u64, mark: u64 }
 
-@derive(Copy, Eq) pub enum Sound { Clip, Screenshot, Start, Stop }
+@derive(Copy, Eq) pub enum Sound { Clip, Screenshot, Start, Stop, Mark }
 
 /// The number a request has for a sound.
-pub fn sound_of(n: u64) -> Sound { match n { 1 => .Screenshot, 2 => .Start, 3 => .Stop, _ => .Clip } }
+pub fn sound_of(n: u64) -> Sound { match n { 1 => .Screenshot, 2 => .Start, 3 => .Stop, 4 => .Mark, _ => .Clip } }
 
-pub fn Chimes.new() -> Chimes needs { win.Os } { Chimes { shutter: in_memory(SHUTTER), drop: in_memory(DROP), start: in_memory(START), stop: in_memory(STOP) } }
+pub fn Chimes.new() -> Chimes needs { win.Os } { Chimes { shutter: in_memory(SHUTTER), drop: in_memory(DROP), start: in_memory(START), stop: in_memory(STOP), mark: in_memory(MARK) } }
 
-/// Plays a sound, if it is on. Recordings are as loud as clips.
+/// Plays a sound, if it is on. Recordings and marks are as loud as clips.
 pub fn Chimes.play(c: Chimes, s: clip.Settings, which: Sound) needs { win.Os, std.Unsafe } {
     if which == .Screenshot { if s.screenshot_sound { play_wav(c.shutter, SHUTTER, s.screenshot_volume) }; return }
     if !s.clip_sound { return }
     match which {
         .Start => play_wav(c.start, START, s.clip_volume)
         .Stop => play_wav(c.stop, STOP, s.clip_volume)
+        .Mark => play_wav(c.mark, MARK, s.clip_volume)
         _ => play_wav(c.drop, DROP, s.clip_volume)
     }
 }

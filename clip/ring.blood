@@ -96,9 +96,13 @@ pub fn Ring.push_video(mut r: Ring, at: i64, key: bool, bytes: [u8]) {
 
 /// Every AAC frame decodes on its own, so audio blocks are cut each second.
 pub fn Ring.push_audio(mut r: Ring, at: i64, bytes: [u8]) {
-    let cut = if r.audio.blocks.back() is .Some(b) { at - b.start >= SECOND } else { true }
+    // Within a block nothing is missing.
+    let cut = if r.audio.blocks.back() is .Some(b) { at - b.start >= SECOND || at - r.audio.newest() > SECOND / 20 } else { true }
     r.audio.push(at, cut, bytes)
-    r.audio.expire(std.num.min(at - r.window, std.num.min(r.hold, r.tape)))
+    // As far back as the picture, which starts at the keyframe before the window. If there are no new
+    // pictures, a minute more at most.
+    let picture = if r.video.blocks.front() is .Some(b) { std.num.max(b.start, at - r.window - 60 * SECOND) } else { at }
+    r.audio.expire(std.num.min(std.num.min(at - r.window, picture), std.num.min(r.hold, r.tape)))
 }
 
 pub const SECOND: i64 = 10_000_000
@@ -127,6 +131,34 @@ pub fn Track.covering(t: Track, from: i64) -> (u64, u64) {
         if t.blocks.get(i) is .Some(b) { if b.start <= from { first = t.first + i } }
     }
     (first, t.next())
+}
+
+/// The first block of video and of audio for a clip from `from` on: the picture starts at a keyframe, and
+/// the sound no later than that.
+pub fn Ring.covering(r: Ring, from: i64) -> (u64, u64) {
+    let (video, _) = r.video.covering(from)
+    let start = if r.video.blocks.get(video - r.video.first) is .Some(b) { std.num.min(b.start, from) } else { from }
+    let (audio, _) = r.audio.covering(start)
+    (video, audio)
+}
+
+test "sound reaches back to the keyframe a clip starts at" {
+    let r = Ring { window: 5 * SECOND }
+    // Blocks of sound start at another moment each time.
+    for i in 0..2000i64 {
+        if i % 2 == 0 { r.push_video(i * SECOND / 100, i % 100 == 0, b"v") }
+        r.push_audio(i * SECOND / 100 + SECOND / 400, b"a")
+        if i < 700 { continue }
+        for back in [1i64, 3, 5] {
+            let (video, audio) = r.covering(i * SECOND / 100 - back * SECOND)
+            let .Some(v) = r.video.blocks.get(video - r.video.first) else { assert false; return }
+            let .Some(a) = r.audio.blocks.get(audio - r.audio.first) else { assert false; return }
+            assert a.start <= v.start + SECOND / 400
+        }
+    }
+    // Without pictures the sound does not pile up.
+    for i in 2000..12_000i64 { r.push_audio(i * SECOND / 100, b"a") }
+    assert r.audio.blocks.len() < 70
 }
 
 test "blocks start on keyframes and expire by age" {

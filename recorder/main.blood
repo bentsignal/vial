@@ -5,6 +5,7 @@
 ///     Vial.exe clip 30         save the last 30 seconds
 ///     Vial.exe screenshot      take a screenshot
 ///     Vial.exe record          start a recording, or stop it
+///     Vial.exe mark            mark this moment in clips and recordings
 ///     Vial.exe reload          use the settings file as it is now
 ///     Vial.exe quit
 namespace recorder
@@ -23,6 +24,7 @@ pub fn main() -> u8 {
             "clip" => return command(win.ASK_CLIP, if args.len() > 1 { std.num.parse_u64(args[1]) ?? 30 } else { 30 })
             "screenshot" => return command(win.ASK_SCREENSHOT, 0)
             "record" => return command(win.ASK_RECORD, 0)
+            "mark" => return command(win.ASK_MARK, 0)
             "reload" => return command(win.ASK_RELOAD, 0)
             "quit" => return command(win.ASK_QUIT, 0)
             _ => {}
@@ -42,7 +44,7 @@ priv fn command(message: u32, arg: u64) -> u8 needs { win.Os, std.Unsafe } {
     let .Some(page) = win.Page.open() else { return 2 }
     let id = win.now().to_u64()
     if !win.ask(message, id, arg) { return 2 }
-    if message == win.ASK_QUIT || message == win.ASK_RELOAD || message == win.ASK_RECORD { return 0 }
+    if message == win.ASK_QUIT || message == win.ASK_RELOAD || message == win.ASK_RECORD || message == win.ASK_MARK { return 0 }
     for _ in 0..1000 {
         if page.get(.Request) == id { return if page.get(.Result) == win.RESULT_SAVED { 0 } else { 1 } }
         win.Api.sleep(20)
@@ -180,6 +182,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
             win.ASK_LIBRARY => open_library("")
             win.ASK_SOUND => sound(s, chimes, sound_of(l))
             win.ASK_RECORD => { ask_record(s, chimes, l); shown = tray.follow(s, shown) }
+            win.ASK_MARK => mark(s, chimes)
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = load_settings()
@@ -205,6 +208,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 if w / 4 < all.len() {
                     let h = all[w / 4]
                     if h.record { ask_record(s, chimes, 0); shown = tray.follow(s, shown) }
+                    else if h.mark { mark(s, chimes) }
                     else { request(s, chimes, if h.seconds == 0 { .Screenshot(0) } else { .Clip { id: 0, seconds: h.seconds, at: win.now() } }) }
                 }
             }
@@ -293,6 +297,13 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
 /// Answers with a sound. The tape task does the rest.
 priv fn ask_record(s: Shared, chimes: Chimes, what: u64) needs { win.Os, std.Unsafe } {
     if roll(s, what) is .Some(on) { sound(s, chimes, if on { .Start } else { .Stop }) }
+}
+
+/// Marks this moment. Clips and recordings that hold it take the mark along.
+priv fn mark(s: Shared, chimes: Chimes) needs { win.Os, std.Unsafe } {
+    let at = win.now()
+    sound(s, chimes, .Mark)
+    s.control.with { mut c => clip.add_mark(mut c.marks, clip.Mark { at, what: .Own }) }
 }
 
 /// Makes a sound. The sound task hears of it first, to keep it out of clips.

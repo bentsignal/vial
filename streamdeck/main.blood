@@ -2,7 +2,7 @@
 ///
 ///     VialDeck.exe -port 28196 -pluginUUID ID -registerEvent registerPlugin -info {...}
 ///
-/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, `...screenshot` and `...record`. A key
+/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, `...screenshot`, `...record` and `...mark`. A key
 /// shows nothing when all went well, as the sound has said so, and a warning when it did not. The record
 /// key is red for as long as a recording is made, whoever started it.
 namespace streamdeck
@@ -63,7 +63,7 @@ priv fn value_of(args: [str], name: str) -> str {
     ""
 }
 
-priv enum Wanted { Clip { seconds: u32 }, Screenshot, Record, Unknown }
+priv enum Wanted { Clip { seconds: u32 }, Screenshot, Record, Mark, Unknown }
 
 /// What a key asks for.
 priv fn wanted(action: str) -> Wanted {
@@ -71,6 +71,7 @@ priv fn wanted(action: str) -> Wanted {
     let name = action[PREFIX.len()..]
     if name == "screenshot" { return .Screenshot }
     if name == "record" { return .Record }
+    if name == "mark" { return .Mark }
     let seconds = if name.starts_with("clip") { std.num.parse_u64(name[4..]) ?? 0 } else { 0 }
     if seconds > 0 && seconds <= 600 { .Clip(seconds.to_u32()) } else { .Unknown }
 }
@@ -94,6 +95,8 @@ priv fn listen(d: Desk) needs { win.Os, std.Unsafe } {
         // Only `answer` writes to the socket, so a press that got nowhere goes there too, expired.
         let since = if what is .Record { Option<u64>.Some(recording()) } else { Option<u64>.None }
         let sent = press(what, last)
+        // The recorder does not answer these.
+        if sent && what is .Mark { continue }
         let patience = if since.is_some() { 3 * SECOND } else { 20 * SECOND }
         let w = Waiting { id: if sent { last } else { NEVER }, context: heard.context.clone(), until: if sent { win.now() + patience } else { 0 }, since }
         d.waiting.with { mut all => all.push(w.clone()) }
@@ -140,6 +143,7 @@ priv fn press(what: Wanted, id: u64) -> bool needs { win.Os, std.Unsafe } {
         .Clip(seconds) => win.ask(win.ASK_CLIP, id, seconds.to_u64())
         .Screenshot => win.ask(win.ASK_SCREENSHOT, id, 0)
         .Record => win.ask(win.ASK_RECORD, id, 0)
+        .Mark => win.ask(win.ASK_MARK, id, 0)
         .Unknown => return false
     }
     if !sent { win.open_path("${win.known_folder(win.FOLDER_LOCAL)}\\Vial\\current\\Vial.exe", "--background") }
@@ -178,6 +182,7 @@ test "keys say what they want" {
     assert wanted("com.bentsignal.vial.clip120") is .Clip(120)
     assert wanted("com.bentsignal.vial.screenshot") is .Screenshot
     assert wanted("com.bentsignal.vial.record") is .Record
+    assert wanted("com.bentsignal.vial.mark") is .Mark
     assert wanted("com.bentsignal.vial.other") is .Unknown
 }
 
