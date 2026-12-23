@@ -1,0 +1,31 @@
+/// What the recorder's tasks share.
+namespace recorder
+
+@derive(Copy) pub enum Request { Clip { id: u64, seconds: u32, at: i64 }, Screenshot { id: u64 } }
+
+pub struct Control {
+    pub settings: clip.Settings
+    /// Counts settings changes, so the recording starts again with the new ones.
+    pub version: u64 = 0
+    pub quit: bool = false
+    pub requests: Vec<Request> = []
+    pub target: win.Target
+    /// The game's name, or `Desktop`.
+    pub source: str = "Desktop"
+}
+
+pub struct Shared {
+    pub control: std.sync.Mutex<Control>
+    pub ring: std.sync.Mutex<clip.Ring>
+    pub page: win.Page
+    /// Set when there is a request to save something, or it is time to quit.
+    pub wake: u64
+}
+
+pub fn quitting(s: Shared) -> bool { s.control.with { mut c => c.quit } }
+
+/// Waits `ms`, or less when the recorder is quitting.
+pub fn rest(s: Shared, ms: u32) needs { win.Os } {
+    let left = ms
+    while left > 0 && !quitting(s) { let n = std.num.min(left, 100u32); win.Api.sleep(n); left -= n }
+}

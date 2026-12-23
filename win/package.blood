@@ -1,0 +1,12 @@
+/// `win`: Win32, COM and WinRT from Blood. No C: COM methods are called through their vtable slots
+/// (`sdk.blood`, generated from the SDK headers).
+Package {
+    name: "win"
+    deps: [Dep { name: "clip" }]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: ["user32", "gdi32", "shell32", "ole32", "d3d11", "dxgi", "mfplat", "mfuuid", "runtimeobject", "advapi32", "winmm", "kernel32", "version", "winhttp", "bcrypt", "dwmapi"]
+        }
+    }
+}

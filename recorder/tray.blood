@@ -1,0 +1,97 @@
+/// The notification-area icon and the hidden window that requests arrive at.
+namespace recorder
+
+/// The hidden window's procedure. It holds no state: what the shell sends directly is posted
+/// back to the message loop, which has the state.
+@c_fn("vial_window_proc")
+pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } {
+    // Messages registered by name, such as the taskbar announcing that it restarted.
+    if msg >= 0xc000 { let _ = win.Api.post_message(hwnd, win.FROM_SHELL, msg.to_u64(), 0) }
+    // Windows is shutting down or the user is signing out.
+    if msg == 0x16 && w != 0 { let _ = win.Api.post_message(hwnd, win.ASK_QUIT, 0, 0) }
+    // Shell_NotifyIcon's callback arrives by SendNotifyMessage on some versions.
+    win.Api.def_window_proc(hwnd, msg, w, l)
+}
+
+pub shareable extern service Proc {
+    @c_symbol("vial_window_proc")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+}
+
+pub fn create_window() -> u64 needs { win.Os, std.Unsafe, Proc } {
+    let class = win.wide(win.RECORDER_CLASS)
+    // The class name must outlive the class.
+    let name = win.zalloc(64)
+    win.put_wide(name, win.RECORDER_CLASS, 32)
+    let instance = win.Api.module_handle(0)
+    let c = win.zalloc(win.SIZEOF_WNDCLASSEXW)
+    win.wr32(c, 0, win.SIZEOF_WNDCLASSEXW.to_u32())
+    win.wr64(c, win.WNDCLASSEXW_lpfnWndProc, Proc.address().raw())
+    win.wr64(c, win.WNDCLASSEXW_hInstance, instance)
+    win.wr64(c, win.WNDCLASSEXW_lpszClassName, name)
+    let _ = win.Api.register_class(c)
+    // WS_EX_TOOLWINDOW, so it never shows in Alt+Tab; it is never shown at all.
+    win.Api.create_window(0x80, class.view_of(), win.wide("Vial").view_of(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
+}
+
+@derive(Copy) pub struct Tray { hwnd: u64, data: u64, good: u64, bad: u64 }
+
+pub fn Tray.new(hwnd: u64) -> Tray needs { win.Os, std.Unsafe } {
+    let data = win.zalloc(win.SIZEOF_NOTIFYICONDATAW)
+    win.wr32(data, 0, win.SIZEOF_NOTIFYICONDATAW.to_u32())
+    win.wr64(data, 8, hwnd)
+    win.wr32(data, win.NOTIFYICONDATAW_uID, 1)
+    win.wr32(data, win.NOTIFYICONDATAW_uCallbackMessage, win.FROM_TRAY)
+    Tray { hwnd, data, good: icon(ICON), bad: icon(ICON_ERROR) }
+}
+
+priv fn icon(png: [u8]) -> u64 needs { win.Os } {
+    let size = win.Api.system_metric(49)
+    win.Api.icon_from_bytes(png, png.len().to_u32(), 1, 0x30000, size, size, 0)
+}
+
+/// Shows the icon with `tip`; `again` when the taskbar has forgotten it.
+pub fn Tray.show(t: Tray, tip: str, healthy: bool, again: bool) needs { win.Os, std.Unsafe } {
+    // NIF_MESSAGE | NIF_ICON | NIF_TIP
+    win.wr32(t.data, win.NOTIFYICONDATAW_uFlags, 7)
+    win.wr64(t.data, win.NOTIFYICONDATAW_hIcon, if healthy { t.good } else { t.bad })
+    win.put_wide(t.data + win.NOTIFYICONDATAW_szTip, tip, 127)
+    let _ = win.Api.notify_icon(if again { 0 } else { 1 }, t.data)
+}
+
+pub fn Tray.remove(t: Tray) needs { win.Os } { let _ = win.Api.notify_icon(2, t.data) }
+
+@derive(Copy, Eq) pub enum Choice { Nothing, Library, Clip { seconds: u32 }, Screenshot, Folder, Quit }
+
+/// Shows the menu at the pointer and waits for a choice.
+pub fn Tray.menu(t: Tray, longest: u32) -> Choice needs { win.Os } {
+    let menu = win.Api.create_menu()
+    let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Vial").view_of())
+    let _ = win.Api.append_menu(menu, 0, 2, win.wide("Open clips folder").view_of())
+    let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
+    for seconds in [10u32, 30, 60, 120] {
+        if seconds <= longest { let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}").view_of()) }
+    }
+    let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot").view_of())
+    let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
+    let _ = win.Api.append_menu(menu, 0, 4, win.wide("Quit").view_of())
+    let at: [i32; 2] = [0, 0]
+    let _ = win.Api.cursor_pos(mut at)
+    // Without this the menu stays up when the user clicks elsewhere.
+    let _ = win.Api.set_foreground(t.hwnd)
+    // TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON
+    let picked = win.Api.track_menu(menu, 0x182, at[0], at[1], 0, t.hwnd, 0)
+    let _ = win.Api.destroy_menu(menu)
+    match picked {
+        1 => .Library
+        2 => .Folder
+        3 => .Screenshot
+        4 => .Quit
+        n if n > 100 => .Clip((n - 100).to_u32())
+        _ => .Nothing
+    }
+}
+
+pub fn length(seconds: u32) -> str {
+    if seconds == 60 { "minute" } else if seconds % 60 == 0 { "${seconds / 60} minutes" } else { "${seconds} seconds" }
+}

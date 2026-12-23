@@ -1,0 +1,189 @@
+/// The save task: writes clips from the ring and takes screenshots, one request at a time.
+namespace recorder
+
+pub struct SaveError { pub why: str }
+
+pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.co_initialize(0, 0)
+    let ding = chime()
+    while !quitting(s) {
+        let _ = win.Api.wait(s.wake, 1000)
+        let (work, chimes) = s.control.with { mut c => (std.mem.take(mut c.requests), c.settings.chime) }
+        for r in work {
+            let id = match r { .Clip { id, .. } => id, .Screenshot(id) => id }
+            let saved = try {
+                match r {
+                    .Clip { seconds, at, .. } => save_clip(s, seconds, at)?
+                    .Screenshot(_) => save_screenshot(s)?
+                }
+            } catch {
+                SaveError { why } => { s.page.set_text(.Error, why); "" }
+                win.Error { what, hr } => { s.page.set_text(.Error, "Could not ${win.Error { what, hr }.text()}"); "" }
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { s.page.set_text(.Error, "Could not make a PNG"); "" }
+                std.sys.IoError { .. } => { s.page.set_text(.Error, "Could not write to ${folder(s)}"); "" }
+            }
+            if saved.len() > 0 {
+                s.page.set_text(.File, saved)
+                s.page.set(.Saved, s.page.get(.Saved) + 1)
+            }
+            // The result goes first: whoever waits looks at the request number.
+            s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
+            s.page.set(.Request, id)
+            // SND_ASYNC | SND_NODEFAULT | SND_MEMORY
+            if chimes && saved.len() > 0 { let _ = win.Api.play_sound(ding, 0, 7) }
+        }
+    }
+}
+
+/// Where clips go.
+pub fn folder(s: Shared) -> str needs { win.Os, std.Unsafe } {
+    let chosen = s.control.with { mut c => c.settings.folder.clone() }
+    if chosen.len() > 0 { chosen } else { "${win.known_folder(win.FOLDER_VIDEOS)}\\Vial" }
+}
+
+/// A new file's path without its extension: `folder\Game\Game 2026-12-22 21.03.11`.
+priv fn new_path(s: Shared, ending: str) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { std.sys.IoError } {
+    let name = clip.file_name(s.control.with { mut c => c.source.clone() })
+    let dir = "${folder(s)}\\${name}"
+    std.sys.Fs.make_dir_all(dir)?
+    let base = "${dir}\\${name} ${win.time_stamp()}"
+    let path = "${base}${ending}"
+    let n: u64 = 2
+    while std.sys.Fs.exists(path)? { path = "${base} (${n})${ending}"; n += 1 }
+    path
+}
+
+/// Copies what `movie` needs from a track, starting with block `first`.
+priv fn chunks(t: clip.Track, first: u64) -> Vec<clip.Chunk> {
+    let out: Vec<clip.Chunk> = []
+    for i in first - t.first..t.blocks.len() {
+        if t.blocks.get(i) is .Some(b) { out.push(clip.Chunk { start: b.start, samples: b.samples.clone(), bytes: b.data.len() }) }
+    }
+    out
+}
+
+/// Writes the last `seconds` before `at`. The recording goes on meanwhile: blocks are copied out
+/// of the ring one at a time, and pinned so they stay until they are written.
+priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+    // The moment the button was pressed is still being encoded.
+    let tries: u32 = 0
+    while tries < 30 && s.ring.with({ mut r => r.newest() }) < at { win.Api.sleep(20); tries += 1 }
+    win.Api.sleep(120)
+
+    let (movie, video, audio) = s.ring.with { mut r =>
+        let from = at - seconds.to_i64() * clip.SECOND
+        let (video, _) = r.video.covering(from)
+        let (audio, _) = r.audio.covering(from)
+        r.pin_video = video
+        r.pin_audio = audio
+        let m = clip.Movie { from, to: at }
+        if r.video.blocks.front() is .Some(b) { m.from = std.num.max(from, b.start) }
+        let config = if r.format.hevc { clip.hevc_config(r.format.params) } else { clip.avc_config(r.format.params) }
+        m.streams.push(clip.Stream { media: .Video, width: r.format.width, height: r.format.height, hevc: r.format.hevc, config, chunks: chunks(r.video, video) })
+        if !r.audio.blocks.is_empty() { m.streams.push(clip.Stream { media: .Audio, config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) }) }
+        (move m, video, audio)
+    }
+    let from = movie.from
+    let done = try { Result<str, str>.Ok(write_clip(s, (move movie).cut(from, at), video, audio)?) } catch {
+        SaveError { why } => .Err(why)
+        std.sys.IoError { .. } => .Err("Could not write to ${folder(s)}. Is the disk full?")
+    }
+    s.ring.with { mut r => r.pin_video = clip.UNPINNED; r.pin_audio = clip.UNPINNED }
+    match move done { .Ok(path) => path, .Err(why) => fail SaveError { why } }
+}
+
+priv fn write_clip(s: Shared, movie: clip.Movie, video: u64, audio: u64) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+    if movie.to <= movie.from || movie.streams[0].chunks.len() == 0 || movie.streams[0].config.len() == 0 { fail SaveError { why: "Nothing has been recorded yet" } }
+    // A stream with nothing in this clip's time would be an empty track.
+    let m = movie.clone()
+    if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
+    let order = m.order()
+    let path = new_path(s, ".mp4")?
+    // Under another name until it is whole, so the library never shows half a clip.
+    let part = "${path}.part"
+    let failed = try { write_file(s, m, order, part, video, audio)?; Option<SaveError>.None } catch {
+        SaveError { why } => .Some(SaveError { why })
+        std.sys.IoError { .. } => .Some(SaveError { why: "Could not write to ${folder(s)}. Is the disk full?" })
+    }
+    if move failed is .Some(e) {
+        let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
+        fail e
+    }
+    std.sys.Fs.rename(part, path)?
+    path
+}
+
+priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str, video: u64, audio: u64) needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+    let file = std.sys.Fs.open(part, .Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, m.header(order))?
+    let bytes: Vec<u8> = []
+    for p in order {
+        let want = m.streams[p.stream].chunks[p.chunk].bytes
+        let number = p.chunk + if p.stream == 0 { video } else { audio }
+        bytes.clear()
+        let there = s.ring.with { mut r => copy_block(if p.stream == 0 { r.video } else { r.audio }, number, want, mut bytes) }
+        if !there { fail SaveError { why: "The recording restarted while the clip was being saved" } }
+        std.sys.Fs.write_all(file, bytes)?
+    }
+}
+
+priv fn copy_block(t: clip.Track, number: u64, bytes: u64, mut out: Vec<u8>) -> bool {
+    if number < t.first { return false }
+    if t.blocks.get(number - t.first) is .Some(b) {
+        if b.data.len() < bytes { return false }
+        out.push_bytes(b.data[0..bytes])
+        return true
+    }
+    false
+}
+
+/// Takes a picture of what is being recorded, at its own size and without the pointer.
+priv fn save_screenshot(s: Shared) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, win.Error, image.Error, std.sys.IoError } {
+    let target = s.control.with { mut c => c.target }
+    let gpu = win.Gpu.open()?
+    defer gpu.close()
+    let source = win.Source.open(gpu, target, 60, false)?
+    defer source.close()
+    for _ in 0..200 {
+        if source.latest() is .Some(f) {
+            let pixels = try { Result<Vec<u8>, win.Error>.Ok(gpu.read_pixels(f.texture, f.w, f.h)?) } catch { win.Error { what, hr } => .Err(win.Error { what, hr }) }
+            f.close()
+            let rgba = match move pixels { .Ok(p) => p, .Err(e) => fail e }
+            let png = image.png_encode(image.Image { w: f.w, h: f.h, pixels: rgba })?
+            let path = new_path(s, ".png")?
+            std.sys.Fs.write(path, png)?
+            return path
+        }
+        win.Api.sleep(10)
+    }
+    fail SaveError { why: "The screen gave no picture" }
+}
+
+/// Two short rising notes as a WAV file in memory that is never freed: Windows plays from it.
+priv fn chime() -> u64 needs { win.Os } {
+    let wav: Vec<u8> = []
+    let count: u64 = 22_050 * 24 / 100
+    wav.push_str("RIFF")
+    wav.push_u32_le((36 + count * 2).to_u32())
+    wav.push_str("WAVEfmt ")
+    wav.push_u32_le(16)
+    wav.push_u16_le(1)
+    wav.push_u16_le(1)
+    wav.push_u32_le(22_050)
+    wav.push_u32_le(44_100)
+    wav.push_u16_le(2)
+    wav.push_u16_le(16)
+    wav.push_str("data")
+    wav.push_u32_le((count * 2).to_u32())
+    for i in 0..count {
+        let second = i >= count / 3
+        let t = if second { i - count / 3 } else { i }.to_f64() / 22_050.0
+        let loud = 5000.0 * std.f64.exp(0.0 - t * 22.0) * std.num.min(1.0, t * 400.0)
+        let v = loud * std.f64.sin(t * 6.283185307 * if second { 1318.5 } else { 987.8 })
+        wav.push_u16_le((v.to_i32() & 0xffff).to_u16())
+    }
+    let p = win.zalloc(wav.len())
+    let _ = win.Api.copy_in(p, wav, wav.len())
+    p
+}

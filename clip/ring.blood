@@ -1,0 +1,135 @@
+/// The replay buffer: encoded video and audio held in memory, cut into blocks that each start on
+/// a keyframe. Old blocks are freed as time passes, so memory follows what the encoder produces.
+namespace clip
+
+/// One encoded frame. `at` is its capture time in 100 ns units.
+@derive(Copy, Eq) pub struct Sample { pub at: i64, pub size: u32 }
+
+/// A run of frames that decodes on its own.
+pub struct Block { pub start: i64, pub data: Vec<u8> = [], pub samples: Vec<Sample> = [] }
+
+/// Blocks in time order. `first` numbers the oldest one, so a block keeps its number as others go.
+pub struct Track { pub blocks: std.VecDeque<Block> = std.VecDeque.new(), pub first: u64 = 0 }
+
+pub fn Track.push(mut t: Track, at: i64, starts_block: bool, bytes: [u8]) {
+    if starts_block || t.blocks.is_empty() {
+        // Close to the last block's size, so the new one neither regrows often nor wastes much.
+        let guess = if t.blocks.back() is .Some(b) { b.data.len() + b.data.len() / 8 } else { bytes.len() * 4 }
+        t.blocks.push_back(Block { start: at, data: Vec.with_capacity(guess) })
+    }
+    if t.blocks.pop_back() is .Some(b) {
+        let block = b
+        block.data.push_bytes(bytes)
+        block.samples.push(Sample { at, size: bytes.len().to_u32() })
+        t.blocks.push_back(move block)
+    }
+}
+
+pub fn Track.next(t: Track) -> u64 { t.first + t.blocks.len() }
+
+/// Frees blocks that end before `oldest`, up to but not including block `keep`.
+pub fn Track.expire(mut t: Track, oldest: i64, keep: u64) {
+    while t.first < keep && t.blocks.len() > 1 {
+        if t.blocks.get(1) is .Some(second) { if second.start > oldest { return } }
+        let _ = t.blocks.pop_front()
+        t.first += 1
+    }
+}
+
+pub fn Track.bytes(t: Track) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.blocks.len() { if t.blocks.get(i) is .Some(b) { n += b.data.len() } }
+    n
+}
+
+/// How the video in the buffer was encoded; a new `Format` starts an empty buffer.
+pub struct Format {
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub hevc: bool = false
+    /// Parameter sets (VPS, SPS, PPS) without start codes, in order.
+    pub params: Vec<Vec<u8>> = []
+}
+
+/// No clip is being written, so any old block may go.
+pub const UNPINNED: u64 = 0xffff_ffff_ffff_ffffu64
+
+pub struct Ring {
+    pub video: Track = Track {}
+    pub audio: Track = Track {}
+    pub format: Format = Format {}
+    /// 100 ns units of history to keep.
+    pub window: i64 = 0
+    /// Blocks from these on stay while a clip is written from them.
+    pub pin_video: u64 = UNPINNED
+    pub pin_audio: u64 = UNPINNED
+}
+
+pub fn Ring.reset(mut r: Ring, move format: Format, window: i64) {
+    // The numbering continues, so a clip being written notices its blocks are gone.
+    r.video = Track { first: r.video.next() }
+    r.audio = Track { first: r.audio.next() }
+    r.format = move format
+    r.window = window
+}
+
+pub fn Ring.push_video(mut r: Ring, at: i64, key: bool, bytes: [u8]) {
+    // Nothing decodes before the first keyframe.
+    if r.video.blocks.is_empty() && !key { return }
+    r.video.push(at, key, bytes)
+    r.video.expire(at - r.window, r.pin_video)
+}
+
+/// Every AAC frame decodes on its own, so audio blocks are cut each second.
+pub fn Ring.push_audio(mut r: Ring, at: i64, bytes: [u8]) {
+    let cut = if r.audio.blocks.back() is .Some(b) { at - b.start >= SECOND } else { true }
+    r.audio.push(at, cut, bytes)
+    r.audio.expire(at - r.window, r.pin_audio)
+}
+
+pub const SECOND: i64 = 10_000_000
+
+/// The time of the newest video frame, or 0.
+pub fn Ring.newest(r: Ring) -> i64 {
+    if r.video.blocks.back() is .Some(b) { if b.samples.len() > 0 { return b.samples[b.samples.len() - 1].at } }
+    0
+}
+
+/// Seconds of video held, up to the window.
+pub fn Ring.seconds(r: Ring) -> u64 {
+    let start = if r.video.blocks.front() is .Some(b) { b.start } else { return 0 }
+    (std.num.min(r.newest() - start, r.window) / SECOND).to_u64()
+}
+
+/// Which blocks hold the time from `from` to the newest frame, as `(first, end)` block numbers.
+pub fn Track.covering(t: Track, from: i64) -> (u64, u64) {
+    let first = t.first
+    for i in 1..t.blocks.len() {
+        if t.blocks.get(i) is .Some(b) { if b.start <= from { first = t.first + i } }
+    }
+    (first, t.next())
+}
+
+test "blocks start on keyframes and expire by age" {
+    let r = Ring { window: 5 * SECOND }
+    r.push_video(0, false, b"lost")
+    assert r.video.blocks.is_empty()
+    for i in 0..40i64 { r.push_video(i * SECOND / 2, i % 2 == 0, b"abcd") }
+    // The newest frame is at 19.5 s: the window opens at 14.5 s, inside the block from 14 s.
+    assert r.video.first == 14 && r.video.next() == 20
+    assert r.seconds() == 5
+    assert r.video.bytes() == 6 * 8
+    let (a, b) = r.video.covering(17 * SECOND + 1)
+    assert a == 17 && b == 20
+}
+
+test "a pinned block outlives the window" {
+    let r = Ring { window: SECOND }
+    r.push_video(0, true, b"a")
+    r.pin_video = 0
+    for i in 1..9i64 { r.push_video(i * SECOND, true, b"a") }
+    assert r.video.first == 0
+    r.pin_video = UNPINNED
+    r.push_video(9 * SECOND, true, b"a")
+    assert r.video.first == 8
+}

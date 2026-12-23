@@ -1,0 +1,6 @@
+/// `clip`: everything about clips that needs no Windows call: the replay buffer, MP4 files,
+/// settings, names and the rules for what counts as a game.
+Package {
+    name: "clip"
+    caps: []
+}

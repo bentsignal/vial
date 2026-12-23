@@ -1,0 +1,83 @@
+/// What counts as a game. Windows gives no single answer, so this combines where the program is
+/// installed, Windows' own list of games, and whether it fills the display.
+namespace clip
+
+/// Folders stores install games to; the folder after one of these names the game.
+priv const LIBRARIES: [str; 9] = [
+    "\\steamapps\\common\\", "\\epic games\\", "\\xboxgames\\", "\\riot games\\", "\\gog galaxy\\games\\",
+    "\\gog games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\origin games\\",
+]
+
+/// Programs in those folders, or full screen, that are not games.
+priv const NEVER: [str; 45] = [
+    "explorer", "dwm", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "lockapp", "textinputhost",
+    "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "discord", "slack", "teams", "zoom",
+    "obs64", "vlc", "mpv", "mpc-hc64", "spotify", "plex", "netflix", "code", "devenv", "windowsterminal", "powershell",
+    "steam", "steamwebhelper", "epicgameslauncher", "riotclientservices", "riotclientux", "leagueclientux", "galaxyclient",
+    "wallpaper32", "wallpaper64", "wallpaperui32", "vrserver", "vrmonitor", "unitycrashhandler64", "vial", "viallibrary",
+    "applicationframehost",
+]
+
+/// `C:\Games\Foo.exe` to `foo`.
+pub fn program(path: str) -> str {
+    let name = path[after_last(path, '\\')..path.len()].clone()
+    if std.text.ascii_lower_str(name).ends_with(".exe") { return name[0..name.len() - 4].clone() }
+    name
+}
+
+priv fn after_last(s: str, b: u8) -> u64 {
+    let at: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == b { at = i + 1 } }
+    at
+}
+
+/// The game's name when the program at `path` is one. `listed` is Windows' own opinion;
+/// `fills` is whether its window covers a whole display with no title bar.
+pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str> {
+    let low = std.text.ascii_lower_str(path)
+    let exe = program(low)
+    for n in NEVER { if n == exe { return .None } }
+    for lib in LIBRARIES {
+        let at = try { low.find(lib)? } catch { std.NotFound {} => continue }
+        let rest: view str = path[at + lib.len()..path.len()]
+        let end = try { rest.find("\\")? } catch { std.NotFound {} => continue }
+        return .Some(rest[0..end].clone())
+    }
+    if !listed && !fills { return .None }
+    // A window title is the best name left, unless it is long enough to be a document's.
+    if title.len() > 0 && title.len() <= 48 { return .Some(title.clone()) }
+    .Some(program(path))
+}
+
+/// `name` with what Windows refuses in file names taken out.
+pub fn file_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let bad = c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*'
+            || c == 0x2122 || c == 0xae || c == 0xa9
+        if !bad { std.text.push_scalar(mut out, c) }
+    }
+    let end = out.trim().len()
+    let t = out.trim()
+    while end > 0 && (t.byte(end - 1) == '.' || t.byte(end - 1) == ' ') { end -= 1 }
+    if end == 0 { "Clip" } else { t[0..end].clone() }
+}
+
+test "games are recognised by where they live" {
+    assert game_name("S:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe", "Counter-Strike 2", false, false) == .Some("Counter-Strike Global Offensive")
+    assert game_name("C:\\Program Files\\Epic Games\\Fortnite\\FortniteGame\\x.exe", "", false, false) == .Some("Fortnite")
+    assert game_name("C:\\Program Files (x86)\\Steam\\steam.exe", "Steam", false, true) == .None
+    assert game_name("S:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe", "", false, true) == .None
+}
+
+test "other programs need Windows' word or a full display" {
+    assert game_name("D:\\old\\doom.exe", "DOOM", false, false) == .None
+    assert game_name("D:\\old\\doom.exe", "DOOM", false, true) == .Some("DOOM")
+    assert game_name("D:\\old\\doom.exe", "", true, false) == .Some("doom")
+    assert game_name("C:\\x\\chrome.exe", "YouTube", true, true) == .None
+}
+
+test "file names" {
+    assert file_name("Tom Clancy's: Rainbow Six\u{ae} Siege?") == "Tom Clancy's Rainbow Six Siege"
+    assert file_name("...") == "Clip"
+}

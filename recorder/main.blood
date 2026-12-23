@@ -1,0 +1,166 @@
+/// `Vial.exe`: the recorder, and a command line for it.
+///
+///     Vial.exe                 start recording (or, when it already is, open the library)
+///     Vial.exe --background    start recording without opening anything
+///     Vial.exe clip 30         save the last 30 seconds
+///     Vial.exe screenshot      take a screenshot
+///     Vial.exe quit
+namespace recorder
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } { provide { win.Api, win.Call, Proc, std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let first = if args.len() > 0 { args[0].clone() } else { "" }
+        // The installer runs the program around installs and expects it to finish at once.
+        if first.starts_with("--veloapp-") {
+            if first == "--veloapp-uninstall" { set_autostart(false) }
+            if first == "--veloapp-uninstall" || first == "--veloapp-obsolete" { let _ = win.ask(win.ASK_QUIT, 0, 0) }
+            return 0
+        }
+        match first {
+            "clip" => return command(win.ASK_CLIP, if args.len() > 1 { std.num.parse_u64(args[1]) ?? 30 } else { 30 })
+            "screenshot" => return command(win.ASK_SCREENSHOT, 0)
+            "quit" => return command(win.ASK_QUIT, 0)
+            _ => {}
+        }
+        // One recorder per user. The handle stays open until the process ends.
+        let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialRecorder").view_of())
+        if win.Api.last_error() == 183 {
+            if first != "--background" { open_library() }
+            return 0
+        }
+        run(first != "--background")
+    } }
+}
+
+/// Sends the running recorder a request and waits for its result.
+priv fn command(message: u32, arg: u64) -> u8 needs { win.Os, std.Unsafe } {
+    let .Some(page) = win.Page.open() else { return 2 }
+    let id = win.now().to_u64()
+    if !win.ask(message, id, arg) { return 2 }
+    if message == win.ASK_QUIT { return 0 }
+    for _ in 0..1000 {
+        if page.get(.Request) == id { return if page.get(.Result) == win.RESULT_SAVED { 0 } else { 1 } }
+        win.Api.sleep(20)
+    }
+    1
+}
+
+pub fn settings_path() -> str needs { win.Os, std.Unsafe } { "${win.known_folder(win.FOLDER_ROAMING)}\\Vial\\settings.json" }
+
+pub fn load_settings() -> clip.Settings needs { win.Os, std.Unsafe, std.sys.Fs } {
+    clip.Settings.read(try { std.sys.Fs.read_text(settings_path())? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "{}" })
+}
+
+priv const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+/// Starts Vial with Windows, or not.
+pub fn set_autostart(on: bool) needs { win.Os } {
+    let key = win.wide(RUN_KEY)
+    let name = win.wide("Vial")
+    if on {
+        let command = win.wide("\"${win.program_path()}\" --background")
+        let _ = win.Api.reg_set(win.HKCU, key.view_of(), name.view_of(), 1, command.view_of(), (command.len() * 2).to_u32())
+    } else { let _ = win.Api.reg_delete(win.HKCU, key.view_of(), name.view_of()) }
+}
+
+/// The library window is a separate program, so it costs nothing while it is closed.
+priv fn open_library() needs { win.Os } {
+    let me = win.program_path()
+    let dir = me[0..me.len() - clip.program(me).len() - 4].clone()
+    win.open_path("${dir}VialLibrary.exe", "")
+}
+
+priv fn run(show_library: bool) -> u8 needs { win.Os, Proc, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    let _ = win.Api.co_initialize(0, 2)
+    let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
+    let settings = load_settings()
+    set_autostart(settings.autostart)
+    let s = Shared {
+        control: std.sync.Mutex.new(Control { settings: settings.clone(), target: .Display(win.primary_monitor()) })
+        ring: std.sync.Mutex.new(clip.Ring {})
+        page
+        wake: win.Api.create_event(0, 0, 0, 0)
+    }
+    let hwnd = create_window()
+    if show_library { open_library() }
+    scope(max_concurrency = 4) {
+        let video = fork { video_task(s) }
+        let sound = fork { sound_task(s) }
+        let save = fork { save_task(s) }
+        messages(s, hwnd)
+        s.control.with { mut c => c.quit = true }
+        let _ = win.Api.set_event(s.wake)
+        video.join_ok()
+        sound.join_ok()
+        save.join_ok()
+    }
+    let Shared { control, ring, .. } = move s
+    let _ = control.into_inner()
+    let _ = ring.into_inner()
+    0
+}
+
+/// Handles requests and the tray until it is time to quit.
+priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let tray = Tray.new(hwnd)
+    tray.show("Vial is starting", true, true)
+    let taskbar = win.Api.register_message(win.wide("TaskbarCreated").view_of()).to_u64()
+    let _ = win.Api.set_window_timer(hwnd, 1, 2000, 0)
+    let msg = win.zalloc(win.SIZEOF_MSG)
+    let shown = ""
+    while win.Api.get_message(msg, 0, 0, 0) > 0 {
+        let kind = win.rd32(msg, 8)
+        let w = win.rd64(msg, 16)
+        let l = win.rd64(msg, 24)
+        match kind {
+            win.ASK_CLIP => request(s, .Clip { id: w, seconds: l.to_u32(), at: win.now() })
+            win.ASK_SCREENSHOT => request(s, .Screenshot(w))
+            win.ASK_LIBRARY => open_library()
+            win.ASK_QUIT => break
+            win.ASK_RELOAD => {
+                let new = load_settings()
+                set_autostart(new.autostart)
+                s.control.with { mut c =>
+                    // Only what changes the encoded video starts the recording again.
+                    let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
+                        && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
+                    if !same { c.version += 1 }
+                    c.settings = new.clone()
+                }
+            }
+            win.FROM_TRAY => {
+                let what = l & 0xffff
+                // Left click or double click; right click.
+                if what == 0x202 { open_library() }
+                if what == 0x205 {
+                    let longest = s.control.with { mut c => c.settings.seconds }
+                    match tray.menu(longest) {
+                        .Library => open_library()
+                        .Clip(seconds) => request(s, .Clip { id: 0, seconds, at: win.now() })
+                        .Screenshot => request(s, .Screenshot(0))
+                        .Folder => { let dir = folder(s); let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(dir, "") }
+                        .Quit => break
+                        .Nothing => {}
+                    }
+                }
+            }
+            win.FROM_SHELL => if w == taskbar { tray.show(shown, true, true) }
+            _ => {
+                if kind == 0x113 {
+                    let failed = s.page.get(.State) == win.STATE_FAILED
+                    let tip = if failed { "Vial: ${s.page.text(.Error)}" } else { "Vial is recording ${s.page.text(.Source)}" }
+                    if tip != shown { tray.show(tip, !failed, false); shown = tip }
+                }
+                let _ = win.Api.translate_message(msg)
+                let _ = win.Api.dispatch_message(msg)
+            }
+        }
+    }
+    tray.remove()
+}
+
+priv fn request(s: Shared, r: Request) needs { win.Os } {
+    s.control.with { mut c => c.requests.push(r) }
+    let _ = win.Api.set_event(s.wake)
+}

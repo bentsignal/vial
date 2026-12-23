@@ -1,0 +1,12 @@
+/// `recorder`: the program that is always running. It records, saves clips and screenshots, and
+/// sits in the notification area. No window toolkit, so it stays small.
+Package {
+    name: "recorder"
+    entry: "recorder.main"
+    deps: [
+        Dep { name: "clip" }
+        Dep { name: "win", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["*", "@indirect"] }
+}

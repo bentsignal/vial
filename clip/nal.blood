@@ -1,0 +1,127 @@
+/// H.264 and HEVC bitstreams: from the encoder's start-code form to the length-prefixed form MP4
+/// stores, and the decoder configuration records built from their parameter sets.
+namespace clip
+
+/// The next NAL unit at or after `at` as `(start, end)`; `end` is where to look for the one after.
+pub fn next_nal(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let start = start_code(d, at)
+    if start >= d.len() { return .None }
+    let begin = start + 3
+    let end = start_code(d, begin)
+    // A four-byte start code's leading zero belongs to it, not to this unit.
+    let stop = end
+    while stop > begin && d[stop - 1] == 0 { stop -= 1 }
+    .Some((begin, stop))
+}
+
+/// Where the next `00 00 01` begins, or the end.
+priv fn start_code(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i + 2 < d.len() {
+        i = d.find_byte(i, d.len(), 0)
+        if i + 2 >= d.len() { return d.len() }
+        if d[i + 1] == 0 && d[i + 2] == 1 { return i }
+        i += 1
+    }
+    d.len()
+}
+
+@derive(Copy, Eq) pub enum Unit { Picture, Parameters, Other }
+
+pub fn unit_kind(first: u8, hevc: bool) -> Unit {
+    if hevc {
+        let t = first >> 1 & 63
+        if t >= 32 && t <= 34 { .Parameters } else if t == 35 { .Other } else { .Picture }
+    } else {
+        let t = first & 31
+        if t == 7 || t == 8 { .Parameters } else if t == 9 { .Other } else { .Picture }
+    }
+}
+
+/// Appends the frame in `d` to `out` with four-byte lengths, leaving out the parameter sets and
+/// delimiters. Parameter sets go to `params` when it is given empty.
+pub fn append_frame(d: [u8], hevc: bool, mut out: Vec<u8>, mut params: Vec<Vec<u8>>) {
+    let collect = params.is_empty()
+    let at: u64 = 0
+    while next_nal(d, at) is .Some(range) {
+        let (a, b) = range
+        at = b
+        if b <= a { continue }
+        match unit_kind(d[a], hevc) {
+            .Picture => {
+                out.push_u32_be((b - a).to_u32())
+                out.push_bytes(d[a..b])
+            }
+            .Parameters => if collect { params.push(d[a..b].to_vec()) }
+            .Other => {}
+        }
+    }
+}
+
+/// `avcC`: the H.264 decoder configuration from its SPS and PPS.
+pub fn avc_config(params: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let sps: Vec<u8> = []
+    let pps: Vec<u8> = []
+    for p in params {
+        if p[0] & 31 == 7 { sps = p.clone() } else { pps = p.clone() }
+    }
+    if sps.len() < 4 { return out }
+    out.push_bytes([1u8, sps[1], sps[2], sps[3], 0xff, 0xe1])
+    out.push_u16_be(sps.len().to_u16())
+    out.push_bytes(sps)
+    out.push(1)
+    out.push_u16_be(pps.len().to_u16())
+    out.push_bytes(pps)
+    // High profiles repeat the chroma format and bit depths: 4:2:0, 8 bits.
+    if sps[1] == 100 || sps[1] == 110 || sps[1] == 122 { out.push_bytes([0xfdu8, 0xf8, 0xf8, 0]) }
+    out
+}
+
+/// `hvcC`: the HEVC decoder configuration from its VPS, SPS and PPS.
+pub fn hevc_config(params: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // The profile, tier and level are bytes 3 to 14 of the SPS, once emulation bytes are removed.
+    let ptl: Vec<u8> = []
+    for p in params {
+        if p[0] >> 1 & 63 == 33 {
+            let raw = unescape(p)
+            if raw.len() >= 15 { ptl = raw[3..15].to_vec() }
+        }
+    }
+    if ptl.len() < 12 { return out }
+    out.push(1)
+    out.push_bytes(ptl)
+    // No spatial segmentation or parallelism hints, 4:2:0, 8 bits, one temporal layer, 4-byte lengths.
+    out.push_bytes([0xf0u8, 0, 0xfc, 0xfd, 0xf8, 0xf8, 0, 0, 0x0f])
+    out.push(params.len().to_u8())
+    for p in params {
+        out.push(0x80 | p[0] >> 1 & 63)
+        out.push_u16_be(1)
+        out.push_u16_be(p.len().to_u16())
+        out.push_bytes(p)
+    }
+    out
+}
+
+priv fn unescape(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let zeros: u64 = 0
+    for b in d {
+        if zeros >= 2 && b == 3 { zeros = 0; continue }
+        out.push(b)
+        zeros = if b == 0 { zeros + 1 } else { 0 }
+    }
+    out
+}
+
+test "frames lose start codes and parameter sets" {
+    let d = b"\x00\x00\x00\x01\x09\x10\x00\x00\x00\x01\x67\x64\x00\x29\x00\x00\x00\x01\x68\xee\x00\x00\x01\x65\x01\x02\x03\x00\x00\x01\x65\x04"
+    let out: Vec<u8> = []
+    let params: Vec<Vec<u8>> = []
+    append_frame(d, false, mut out, mut params)
+    assert out.view_of() == b"\x00\x00\x00\x04\x65\x01\x02\x03\x00\x00\x00\x02\x65\x04"
+    assert params.len() == 2 && params[0].len() == 4 && params[1].len() == 2
+    let avcc = avc_config(params)
+    assert avcc[0] == 1 && avcc[1] == 0x64 && avcc[3] == 0x29
+}

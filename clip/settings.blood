@@ -1,0 +1,57 @@
+/// What the user chose, kept as JSON in `%APPDATA%\Vial\settings.json`.
+namespace clip
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    /// How much history to hold: the longest clip.
+    pub seconds: u32 = 120
+    /// Lines of video, or 0 for the display's own size.
+    pub height: u32 = 1080
+    pub fps: u32 = 60
+    /// Megabits per second at most; still pictures use far less.
+    pub mbps: u32 = 20
+    pub hevc: bool = false
+    pub sound: bool = true
+    pub microphone: bool = false
+    /// 0 follows the active window; otherwise a display, counting from 1.
+    pub display: u32 = 0
+    /// Where clips go; empty is `Videos\Vial`.
+    pub folder: str = ""
+    pub chime: bool = true
+    pub autostart: bool = true
+}
+
+/// Settings from `text`, with sane values whatever the file says.
+pub fn Settings.read(text: str) -> Settings {
+    let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
+    s.seconds = std.num.clamp(s.seconds, 10, 600)
+    s.fps = std.num.clamp(s.fps, 15, 120)
+    s.mbps = std.num.clamp(s.mbps, 2, 150)
+    if s.height > 0 { s.height = std.num.clamp(s.height, 360, 2160) }
+    move s
+}
+
+/// The encoded size for a display: `height` lines at the display's shape, never larger than it.
+pub fn Settings.size(s: Settings, display_w: u32, display_h: u32) -> (u32, u32) {
+    if display_w < 2 || display_h < 2 { return (1920, 1080) }
+    if s.height == 0 || s.height >= display_h { return (display_w & 0xffff_fffe, display_h & 0xffff_fffe) }
+    let w = (display_w.to_u64() * s.height.to_u64() / display_h.to_u64()).to_u32()
+    ((w + 1) & 0xffff_fffe, s.height & 0xffff_fffe)
+}
+
+/// The most a clip can take, in megabytes, with sound.
+pub fn Settings.megabytes(s: Settings, seconds: u32) -> u64 { (s.mbps.to_u64() * 1000 + 192) * seconds.to_u64() / 8000 }
+
+test "settings keep defaults for missing fields and refuse silly ones" {
+    let s = Settings.read("{\"seconds\":60,\"fps\":1000}")
+    assert s.seconds == 60 && s.fps == 120 && s.mbps == 20 && s.chime
+    assert Settings.read("not json") == Settings {}
+    assert Settings.read(std.json.encode(s)) == s
+}
+
+test "sizes keep the display's shape" {
+    assert Settings { height: 1080 }.size(2560, 1440) == (1920, 1080)
+    assert Settings { height: 1080 }.size(3440, 1440) == (2580, 1080)
+    assert Settings { height: 0 }.size(2560, 1440) == (2560, 1440)
+    assert Settings { height: 1440 }.size(1920, 1080) == (1920, 1080)
+}

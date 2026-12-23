@@ -1,0 +1,77 @@
+/// The sound task: mixes the output and microphone and keeps AAC in the ring. It follows the
+/// default devices as they change, and records silence when there are none, so sound and video
+/// always line up.
+namespace recorder
+
+/// Sound arrives late by up to a device period; wait this long before encoding a moment.
+priv const SLACK: i64 = win.RATE / 12
+
+pub fn sound_task(s: Shared) needs { win.Os, std.Unsafe } {
+    let _ = win.Api.co_initialize(0, 0)
+    let _ = win.Api.mf_startup(win.MF_VERSION, 1)
+    while !quitting(s) {
+        // Clips without sound are better than no clips: try again until it works.
+        let _ = try { listen(s)?; true } catch { win.Error { .. } => false }
+        rest(s, 1000)
+    }
+}
+
+/// A device that is recorded while `wanted`, reopened when it changes or fails.
+priv struct Input_ { output: bool, listener: Option<win.Listener> = .None }
+
+priv fn Input_.check(mut i: Input_, wanted: bool) needs { win.Os, std.Unsafe } {
+    let id = if wanted { win.default_device_id(i.output) } else { "" }
+    let same = if i.listener is .Some(l) { l.device == id } else { id.len() == 0 }
+    if same { return }
+    i.shut()
+    if id.len() > 0 { i.listener = try { .Some(win.Listener.open(i.output)?) } catch { win.Error { .. } => .None } }
+}
+
+priv fn Input_.drain(mut i: Input_, mut mix: win.Mix) needs { win.Os, std.Unsafe } {
+    let failed = if std.mem.take(mut i.listener) is .Some(open) {
+        let l = move open
+        let bad = try { l.drain(mut mix)?; false } catch { win.Error { .. } => true }
+        i.listener = .Some(move l)
+        bad
+    } else { false }
+    if failed { i.shut() }
+}
+
+priv fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
+    if i.listener is .Some(l) { l.close() }
+    i.listener = .None
+}
+
+priv fn listen(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
+    let encoder = win.Aac.open()?
+    defer encoder.close()
+    let output = Input_ { output: true }
+    let microphone = Input_ { output: false }
+    let mix = win.Mix.new(win.now())
+    let checked: i64 = 0
+    let result = try {
+        loop {
+            let now = win.now()
+            if now - checked >= 2 * clip.SECOND {
+                checked = now
+                let (sound, mic, stop) = s.control.with { mut c => (c.settings.sound, c.settings.microphone, c.quit) }
+                if stop { break }
+                output.check(sound)
+                microphone.check(mic)
+            }
+            output.drain(mut mix)
+            microphone.drain(mut mix)
+            // After sleep or a stall, carry on from now rather than encode the gap.
+            if now - win.sample_time(mix.start) > 5 * clip.SECOND { mix = win.Mix.new(now) }
+            while mix.take(now, SLACK) is .Some(ready) {
+                let (index, pcm) = ready
+                for p in encoder.encode(win.sample_time(index), pcm)? { s.ring.with { mut r => r.push_audio(p.at, p.bytes) } }
+            }
+            win.Api.sleep(20)
+        }
+        Option<win.Error>.None
+    } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
+    output.shut()
+    microphone.shut()
+    if move result is .Some(e) { fail e }
+}
