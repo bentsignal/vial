@@ -35,6 +35,8 @@ pub shareable extern service Api {
     fn local_time(@ptr mut out: [u16]) = "GetLocalTime";
     fn current_thread() -> u64 = "GetCurrentThread";
     fn thread_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
+    fn priority_class(process: u64, class: u32) -> i32 = "SetPriorityClass";
+    fn process_information(process: u64, kind: u32, info: u64, bytes: u32) -> i32 = "SetProcessInformation";
     fn exit_process(code: u32) = "ExitProcess";
     fn trim_working_set(process: u64, min: u64, max: u64) -> i32 = "SetProcessWorkingSetSize";
     fn current_process() -> u64 = "GetCurrentProcess";
@@ -50,6 +52,10 @@ pub shareable extern service Api {
     fn post_message(hwnd: u64, msg: u32, w: u64, l: u64) -> i32 = "PostMessageW";
     fn find_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW";
     fn register_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    fn register_hotkey(hwnd: u64, id: i32, with: u32, key: u32) -> i32 = "RegisterHotKey";
+    fn unregister_hotkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey";
+    fn key_state(key: i32) -> i16 = "GetKeyState";
+    fn kill_window_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
     fn set_window_timer(hwnd: u64, id: u64, ms: u32, proc_: u64) -> u64 = "SetTimer";
     fn foreground_window() -> u64 = "GetForegroundWindow";
     fn window_process(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
@@ -92,6 +98,7 @@ pub shareable extern service Api {
     fn reg_enum(key: u64, index: u32, @ptr mut name: [u16], mut len: u32, reserved: u64, class: u64, class_len: u64, time: u64) -> i32 = "RegEnumKeyExW";
     fn reg_close(key: u64) -> i32 = "RegCloseKey";
     fn play_sound(data: u64, module: u64, flags: u32) -> i32 = "PlaySoundW";
+    fn activate_audio(@ptr device: [u16], @ptr iid: [Guid], params: u64, handler: u64, mut operation: u64) -> i32 = "ActivateAudioInterfaceAsync";
     fn known_folder(@ptr id: [Guid], flags: u32, token: u64, mut out: u64) -> i32 = "SHGetKnownFolderPath";
     fn file_operation(op: u64) -> i32 = "SHFileOperationW";
 

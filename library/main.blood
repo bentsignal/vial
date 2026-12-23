@@ -45,8 +45,9 @@ priv fn window(d: Desk, update: bool) -> u8 needs { win.Os, Wheel, win.Notify, s
     defer r.close()
     let now = std.sys.Clock.wall()
     let s = State {
-        host: 0, settings: load_settings(), version: installed(), today: now.ns
+        host: 0, settings: load_settings(), cuts: load_cuts(), version: installed(), today: now.ns
         displays: win.Api.system_metric(80).to_u32()
+        screen_w: win.Api.system_metric(0).to_u32(), screen_h: win.Api.system_metric(1).to_u32()
         zone: try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0 }
     }
     d.add(.Scan { folder: s.folder() })

@@ -2,7 +2,9 @@
 /// work. Pictures stay on the card; only the finished stream comes back.
 namespace win
 
-priv const SURFACES: u64 = 6
+priv const SURFACES: u64 = 8
+/// Pictures that may wait for the encoder. It is sometimes busy just when the next one is there.
+priv const QUEUE: u64 = 3
 priv const HR_FALSE: i32 = 1
 
 pub struct Encoder {
@@ -14,6 +16,7 @@ pub struct Encoder {
     /// Pictures the encoder has asked for and not been given.
     wants: u64 = 0
     surfaces: Vec<u64> = []
+    queue: Vec<Shot> = []
     next: u64 = 0
     /// Frame times are sent relative to this, so they stay small.
     base: i64
@@ -24,6 +27,9 @@ pub struct Encoder {
     pub height: u32
     pub hevc: bool
 }
+
+/// A picture that waits for the encoder.
+@derive(Copy) priv struct Shot { ix: u64, at: i64, duration: i64 }
 
 /// One encoded frame, in the encoder's start-code form.
 pub struct Packet { pub at: i64, pub key: bool, pub bytes: Vec<u8> }
@@ -134,10 +140,24 @@ pub fn Encoder.surfaces(e: Encoder) -> Vec<u64> { e.surfaces.clone() }
 /// Which surface to draw the next picture to.
 pub fn Encoder.next(e: Encoder) -> u64 { e.next }
 
-pub fn Encoder.ready(e: Encoder) -> bool { e.wants > 0 }
+pub fn Encoder.ready(e: Encoder) -> bool { e.queue.len() < QUEUE }
 
-/// Encodes the picture on surface `ix`, shown at time `at` for `duration`.
+/// Encodes the picture on surface `ix`, shown at time `at` for `duration`, as soon as it can.
 pub fn Encoder.send(mut e: Encoder, ix: u64, at: i64, duration: i64) needs { Os, std.Unsafe } fails { Error } {
+    e.queue.push(Shot { ix, at, duration })
+    e.next = (ix + 1) % SURFACES
+    e.feed()?
+}
+
+priv fn Encoder.feed(mut e: Encoder) needs { Os, std.Unsafe } fails { Error } {
+    while e.wants > 0 && e.queue.len() > 0 {
+        let shot = e.queue[0]
+        e.queue.drop_front(1)
+        e.submit(shot.ix, shot.at, shot.duration)?
+    }
+}
+
+priv fn Encoder.submit(mut e: Encoder, ix: u64, at: i64, duration: i64) needs { Os, std.Unsafe } fails { Error } {
     // The encoder counts frames, but a still desktop has few of them: ask by the clock as well.
     if at - e.key_at >= 10_000_000 {
         if e.codec != 0 { option(e.codec, e.scratch, CODECAPI_AVEncVideoForceKeyFrame, 1) }
@@ -156,7 +176,6 @@ pub fn Encoder.send(mut e: Encoder, ix: u64, at: i64, duration: i64) needs { Os,
     release(buffer)
     ok(hr, "encode a picture")?
     e.wants -= 1
-    e.next = (ix + 1) % SURFACES
 }
 
 /// Handles whatever the encoder has to say, and returns the frames it has finished.
@@ -174,6 +193,7 @@ pub fn Encoder.poll(mut e: Encoder) -> Vec<Packet> needs { Os, std.Unsafe } fail
         if kind == METransformNeedInput { e.wants += 1 }
         if kind == METransformHaveOutput { if e.output()? is .Some(p) { done.push(p) } }
     }
+    e.feed()?
     move done
 }
 

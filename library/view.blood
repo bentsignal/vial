@@ -150,6 +150,12 @@ priv fn selection(s: State, mut v: ui.View<Msg>) {
     button(mut v, "delete", "Delete", .Danger, .Delete)
 }
 
+/// How to save the first clip.
+priv fn how_to(c: clip.Settings) -> str {
+    for h in c.hotkeys { if h.seconds > 0 && h.key != 0 { return "Press ${h.name()} to save the last ${short(h.seconds)}. There are more ways in Settings." } }
+    "Add a hotkey in Settings, or right-click Vial by the clock."
+}
+
 // ---- All clips --------------------------------------------------------------------------------
 
 priv fn clips(s: State, mut v: ui.View<Msg>) -> Option<u64> {
@@ -158,7 +164,7 @@ priv fn clips(s: State, mut v: ui.View<Msg>) -> Option<u64> {
     if s.scanned && s.items.len() == 0 {
         v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
             v.text("title", "No clips yet", v.style(text_style(18.0, ui.FACE_SEMIBOLD, t.text)))
-            v.text("how", "Press a Vial button on your Stream Deck, or right-click Vial by the clock.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+            v.text("how", how_to(s.settings), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         }
         return .None
     }
@@ -289,6 +295,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
             } else { v.text("name", "${o.item.source}, ${size_name(o.item.bytes)}", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
             v.space()
             if o.from > 0.0 || o.to < o.item.seconds {
+                button(mut v, "whole", "Undo trim", .Secondary, .Whole)
                 button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${tenths(o.to - o.from)} s as a new clip" }, .Primary, .Trim)
             }
             button(mut v, "copy", "Copy", .Secondary, .Copy)
@@ -346,12 +353,19 @@ priv const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, botto
 /// A labelled row of choices. `values` are what each label stands for.
 priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) {
     let t = ui.Theme.dark()
-    let pick: u64 = 99
-    for i in 0..values.len() { if values[i] == now { pick = i } }
     v.row(key, ui.Box { align: .Center, h: .Fixed(44.0), pad: ROW }) { mut v =>
         v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        let track = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), pad: ui.Insets.all(2.0) })
+        chips(mut v, labels, values, now, change)
+    }
+}
+
+/// The choices themselves, side by side.
+priv fn chips(mut v: ui.View<Msg>, labels: [str], values: [u32], now: u32, change: |u32| -> Change) {
+    let t = ui.Theme.dark()
+    let pick: u64 = 99
+    for i in 0..values.len() { if values[i] == now { pick = i } }
+    let track = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), pad: ui.Insets.all(2.0) })
         v.row("track", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: track }) { mut v =>
             for i in 0..labels.len() {
                 let on = i == pick
@@ -361,6 +375,48 @@ priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values
                     bg: .Some(if on { t.accent } else { ui.Color.clear() }), hover_bg: .Some(if on { t.accent } else { ui.Color.from_rgb(0x45454c, 1.0) })
                 })
                 v.button_styled(labels[i], labels[i], chip, .Set(change(values[i])))
+            }
+        }
+}
+
+/// `30 s`, `2 min`
+pub fn short(seconds: u32) -> str { if seconds % 60 == 0 { "${seconds / 60} min" } else { "${seconds} s" } }
+
+/// One hotkey: its keys, what it does, and a way to be rid of it.
+priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let h = s.settings.hotkeys[k]
+    let choosing = s.choosing == .Some(k)
+    let labels: Vec<str> = ["Screenshot"]
+    let values: Vec<u32> = [0]
+    for n in [10u32, 30, 60, 120, 300, 600] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
+    // Longer than Vial holds: it saves all there is.
+    let does = std.num.min(h.seconds, s.settings.seconds)
+    if !values.any({ n => n == does }) { labels.push(short(does)); values.push(does) }
+    v.row_ix(k, ui.Box { align: .Center, h: .Fixed(48.0), gap: 10.0, pad: ROW }) { mut v =>
+        let keys = v.style(ui.Style {
+            pad: ui.Insets.xy(12.0, 6.0), radius: 7.0, font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if choosing { t.muted } else { t.text })
+            bg: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x3a3a40, 1.0)), border_w: 1.0, border: .Some(if choosing { t.accent } else { t.border })
+        })
+        v.button_styled("keys", if choosing { "Press the keys" } else { h.name() }, keys, .ChooseKey(k))
+        if !choosing && s.recorder.taken >> k & 1 == 1 { v.text("taken", "Taken by another program", v.style(text_style(12.0, ui.FACE_REGULAR, ui.Color.from_rgb(0xff6b6b, 1.0)))) }
+        v.space()
+        chips(mut v, labels, values, does, { n => .KeyDoes { index: k, seconds: n } })
+        icon_button(mut v, "gone", "Remove this hotkey", "xmark", .Set(.KeyGone(k)))
+    }
+}
+
+/// What clips of these settings take.
+priv fn size_row(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("size", ui.Box { align: .Center, h: .Fixed(44.0), gap: 18.0, pad: ROW }) { mut v =>
+        v.text("title", "Size of a clip", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        for n in [30u32, 60, 120, 300, 600] {
+            if n > s.settings.seconds { continue }
+            v.row(short(n), ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text("length", short(n), v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+                v.text("size", size_name(s.settings.megabytes(n, s.screen_w, s.screen_h) * 1_000_000), v.style(text_style(12.5, ui.FACE_MEDIUM, t.text)))
             }
         }
     }
@@ -443,15 +499,21 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
     let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
     v.scroll("settings", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
-        let minute = c.megabytes(60)
-        let most = c.megabytes(c.seconds)
+        let most = c.megabytes(c.seconds, s.screen_w, s.screen_h)
+        let now = if s.recorder.minute is .Some(n) { " Right now a minute of ${s.recorder.text} takes ${size_name(n * 1_000_000)}." } else { "" }
         let about = if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
-        section(mut v, "recording", "Recording", "A minute is at most about ${minute} MB. Vial holds the whole length in memory: up to ${most} MB in a busy game, far less on the desktop. Changing these starts the recording over.") { mut v =>
+        section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
+            for k in 0..c.hotkeys.len() { hotkey_row(s, k, mut v) }
+            // The recorder asks Windows for at most 16.
+            if c.hotkeys.len() < 16 { v.row("add", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v => button(mut v, "add", "Add a hotkey", .Secondary, .AddKey) } }
+        }
+        section(mut v, "recording", "Recording", "Sizes are for a busy game; calm moments take less. The quality sets the size: resolution, frames and format mostly change how good it looks for that size. Vial holds the longest clip in memory, up to ${size_name(most * 1_000_000)}. Changing these starts the recording over.${now}") { mut v =>
             choices(mut v, "seconds", "Longest clip", ["30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [30, 60, 120, 180, 300, 600], c.seconds, { n => .Seconds(n) })
             choices(mut v, "height", "Resolution", ["720p", "1080p", "1440p", "4K", "Same as display"], [720, 1080, 1440, 2160, 0], c.height, { n => .Height(n) })
             choices(mut v, "fps", "Frames per second", ["30", "60", "120"], [30, 60, 120], c.fps, { n => .Fps(n) })
             choices(mut v, "mbps", "Quality (Mbps)", ["8", "15", "20", "30", "50", "80"], [8, 15, 20, 30, 50, 80], c.mbps, { n => .Mbps(n) })
             choices(mut v, "codec", "Format", ["H.264, plays anywhere", "HEVC, sharper for its size"], [0, 1], if c.hevc { 1 } else { 0 }, { n => .Hevc(n == 1) })
+            size_row(s, mut v)
             if s.displays > 1 {
                 choices(mut v, "display", "Desktop to record", ["The one in use", "1", "2", "3", "4"][0..std.num.min(s.displays, 4).to_u64() + 1], [0u32, 1, 2, 3, 4][0..std.num.min(s.displays, 4).to_u64() + 1], c.display, { n => .Display(n) })
             }

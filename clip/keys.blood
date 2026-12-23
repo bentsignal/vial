@@ -1,0 +1,83 @@
+/// Hotkeys: what they are called, and which keys may be one.
+namespace clip
+
+/// A key with the keys held down with it, and what it does.
+@derive(std.Json, Eq, Copy)
+pub struct Hotkey {
+    /// Windows' number for the key.
+    pub key: u32 = 0
+    /// `ALT`, `CTRL`, `SHIFT` and `WIN` together, numbered as Windows does for hotkeys.
+    pub with: u32 = 0
+    /// The length of the clip it saves, or 0 for a screenshot.
+    pub seconds: u32 = 30
+}
+
+pub const ALT: u32 = 1
+pub const CTRL: u32 = 2
+pub const SHIFT: u32 = 4
+pub const WIN: u32 = 8
+
+/// What new installations start with: keys that games and other recorders leave alone.
+pub fn first_hotkeys() -> Vec<Hotkey> {
+    [Hotkey { key: 0x75, with: ALT, seconds: 30 }, Hotkey { key: 0x76, with: ALT, seconds: 0 }]
+}
+
+/// `Ctrl + Alt + F8`
+pub fn Hotkey.name(h: Hotkey) -> str {
+    let out = ""
+    if h.with & CTRL != 0 { out = "Ctrl + " }
+    if h.with & ALT != 0 { out = "${out}Alt + " }
+    if h.with & SHIFT != 0 { out = "${out}Shift + " }
+    if h.with & WIN != 0 { out = "${out}Win + " }
+    "${out}${key_name(h.key)}"
+}
+
+priv const NAMES: [(u32, str); 40] = [
+    (0x08, "Backspace"), (0x09, "Tab"), (0x0d, "Enter"), (0x13, "Pause"), (0x14, "Caps Lock"), (0x20, "Space"), (0x21, "Page Up"), (0x22, "Page Down")
+    (0x23, "End"), (0x24, "Home"), (0x25, "Left"), (0x26, "Up"), (0x27, "Right"), (0x28, "Down"), (0x2c, "Print Screen"), (0x2d, "Insert"), (0x2e, "Delete")
+    (0x6a, "Numpad *"), (0x6b, "Numpad +"), (0x6d, "Numpad -"), (0x6e, "Numpad ."), (0x6f, "Numpad /"), (0x90, "Num Lock"), (0x91, "Scroll Lock")
+    (0xad, "Mute"), (0xae, "Volume Down"), (0xaf, "Volume Up"), (0xb0, "Next Track"), (0xb1, "Previous Track"), (0xb2, "Stop"), (0xb3, "Play")
+    (0xba, ";"), (0xbb, "="), (0xbc, ","), (0xbd, "-"), (0xbe, "."), (0xbf, "/"), (0xc0, "`"), (0xdb, "["), (0xdd, "]")
+]
+
+priv fn key_name(key: u32) -> str {
+    for n in NAMES { if n.0 == key { return n.1.clone() } }
+    if key >= 0x70 && key <= 0x87 { return "F${key - 0x6f}" }
+    if key >= 0x60 && key <= 0x69 { return "Numpad ${key - 0x60}" }
+    if key == 0xdc { return "\\" }
+    if key == 0xde { return "'" }
+    if key >= 0x30 && key <= 0x39 || key >= 0x41 && key <= 0x5a { return std.text.from_utf8_lossy([key.to_u8()]) }
+    "Key ${key}"
+}
+
+/// Whether this is only a key that is held down with others.
+pub fn is_modifier(key: u32) -> bool { key >= 0x10 && key <= 0x12 || key == 0x5b || key == 0x5c || key >= 0xa0 && key <= 0xa5 }
+
+/// Whether the key would be missed: a hotkey stops working everywhere else, so letters and the
+/// like need Ctrl, Alt or Win with them.
+pub fn Hotkey.typed(h: Hotkey) -> bool {
+    let spare = h.key >= 0x60 && h.key <= 0x6f || h.key >= 0x70 && h.key <= 0x87 || h.key == 0x13 || h.key == 0x2c || h.key == 0x2d || h.key == 0x91 || h.key >= 0xad && h.key <= 0xb7
+    !spare && h.with & (CTRL | ALT | WIN) == 0
+}
+
+/// Whether both are the same keys.
+pub fn Hotkey.same(h: Hotkey, other: Hotkey) -> bool { h.key == other.key && h.with == other.with }
+
+/// The keys held down for which this hotkey works too: players hold Ctrl to crouch and Shift to run.
+pub fn Hotkey.also(h: Hotkey) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for extra in [CTRL, SHIFT, CTRL | SHIFT] { if h.with & extra == 0 { out.push(h.with | extra) } }
+    out
+}
+
+test "hotkeys are named and only spare keys stand alone" {
+    assert Hotkey { key: 0x75, with: ALT }.name() == "Alt + F6"
+    assert Hotkey { key: 0x53, with: CTRL | SHIFT }.name() == "Ctrl + Shift + S"
+    assert !Hotkey { key: 0x78 }.typed() && Hotkey { key: 0x41, with: SHIFT }.typed() && !Hotkey { key: 0x41, with: ALT }.typed()
+    assert is_modifier(0x11) && is_modifier(0xa4) && !is_modifier(0x41)
+}
+
+test "a hotkey works while running and crouching" {
+    assert Hotkey { key: 0x75, with: ALT }.also() == [ALT | CTRL, ALT | SHIFT, ALT | CTRL | SHIFT]
+    assert Hotkey { key: 0x75, with: CTRL }.also() == [CTRL | SHIFT]
+}

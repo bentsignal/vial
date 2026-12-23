@@ -27,9 +27,9 @@ pub fn Track.push(mut t: Track, at: i64, starts_block: bool, bytes: [u8]) {
 
 pub fn Track.next(t: Track) -> u64 { t.first + t.blocks.len() }
 
-/// Frees blocks that end before `oldest`, up to but not including block `keep`.
-pub fn Track.expire(mut t: Track, oldest: i64, keep: u64) {
-    while t.first < keep && t.blocks.len() > 1 {
+/// Frees blocks that end before `oldest`.
+pub fn Track.expire(mut t: Track, oldest: i64) {
+    while t.blocks.len() > 1 {
         if t.blocks.get(1) is .Some(second) { if second.start > oldest { return } }
         let _ = t.blocks.pop_front()
         t.first += 1
@@ -51,8 +51,8 @@ pub struct Format {
     pub params: Vec<Vec<u8>> = []
 }
 
-/// No clip is being written, so any old block may go.
-pub const UNPINNED: u64 = 0xffff_ffff_ffff_ffffu64
+/// No clip is waiting, so whatever is older than the window may go.
+priv const NO_HOLD: i64 = 0x7fff_ffff_ffff_ffffi64
 
 pub struct Ring {
     pub video: Track = Track {}
@@ -60,9 +60,18 @@ pub struct Ring {
     pub format: Format = Format {}
     /// 100 ns units of history to keep.
     pub window: i64 = 0
-    /// Blocks from these on stay while a clip is written from them.
-    pub pin_video: u64 = UNPINNED
-    pub pin_audio: u64 = UNPINNED
+    /// Clips that were asked for and are not written yet, and the time the longest of them starts:
+    /// nothing after it goes.
+    waiting: u64 = 0
+    hold: i64 = NO_HOLD
+}
+
+/// Keeps everything from `from` on until `written` is called as often as this.
+pub fn Ring.keep(mut r: Ring, from: i64) { r.waiting += 1; r.hold = std.num.min(r.hold, from) }
+
+pub fn Ring.written(mut r: Ring) {
+    if r.waiting > 0 { r.waiting -= 1 }
+    if r.waiting == 0 { r.hold = NO_HOLD }
 }
 
 pub fn Ring.reset(mut r: Ring, move format: Format, window: i64) {
@@ -77,23 +86,28 @@ pub fn Ring.push_video(mut r: Ring, at: i64, key: bool, bytes: [u8]) {
     // Nothing decodes before the first keyframe.
     if r.video.blocks.is_empty() && !key { return }
     r.video.push(at, key, bytes)
-    r.video.expire(at - r.window, r.pin_video)
+    r.video.expire(std.num.min(at - r.window, r.hold))
 }
 
 /// Every AAC frame decodes on its own, so audio blocks are cut each second.
 pub fn Ring.push_audio(mut r: Ring, at: i64, bytes: [u8]) {
     let cut = if r.audio.blocks.back() is .Some(b) { at - b.start >= SECOND } else { true }
     r.audio.push(at, cut, bytes)
-    r.audio.expire(at - r.window, r.pin_audio)
+    r.audio.expire(std.num.min(at - r.window, r.hold))
 }
 
 pub const SECOND: i64 = 10_000_000
 
-/// The time of the newest video frame, or 0.
-pub fn Ring.newest(r: Ring) -> i64 {
-    if r.video.blocks.back() is .Some(b) { if b.samples.len() > 0 { return b.samples[b.samples.len() - 1].at } }
+/// The time of the newest frame, or 0.
+pub fn Track.newest(t: Track) -> i64 {
+    if t.blocks.back() is .Some(b) { if b.samples.len() > 0 { return b.samples[b.samples.len() - 1].at } }
     0
 }
+
+pub fn Ring.newest(r: Ring) -> i64 { r.video.newest() }
+
+/// Whether everything up to `at` has been encoded.
+pub fn Ring.reached(r: Ring, at: i64) -> bool { r.newest() >= at && (r.audio.blocks.is_empty() || r.audio.newest() >= at) }
 
 /// Seconds of video held, up to the window.
 pub fn Ring.seconds(r: Ring) -> u64 {
@@ -123,13 +137,17 @@ test "blocks start on keyframes and expire by age" {
     assert a == 17 && b == 20
 }
 
-test "a pinned block outlives the window" {
+test "what a clip needs outlives the window until every clip is written" {
     let r = Ring { window: SECOND }
     r.push_video(0, true, b"a")
-    r.pin_video = 0
+    r.keep(2 * SECOND)
+    r.keep(0)
     for i in 1..9i64 { r.push_video(i * SECOND, true, b"a") }
     assert r.video.first == 0
-    r.pin_video = UNPINNED
+    r.written()
     r.push_video(9 * SECOND, true, b"a")
-    assert r.video.first == 8
+    assert r.video.first == 0
+    r.written()
+    r.push_video(10 * SECOND, true, b"a")
+    assert r.video.first == 9
 }

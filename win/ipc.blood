@@ -12,6 +12,8 @@ pub const ASK_QUIT: u32 = 0x8004
 pub const ASK_LIBRARY: u32 = 0x8005
 /// Plays the sound of a clip (`l` is 0) or a screenshot (1), to hear how loud it is.
 pub const ASK_SOUND: u32 = 0x8006
+/// Lets go of the hotkeys for `l` milliseconds, so that one can be pressed to choose it.
+pub const ASK_KEYS: u32 = 0x8007
 /// The tray icon's own messages, passed on by the window procedure.
 pub const FROM_TRAY: u32 = 0x8010
 pub const FROM_SHELL: u32 = 0x8011
@@ -30,6 +32,8 @@ pub fn ask(message: u32, id: u64, arg: u64) -> bool needs { Os } {
 
 @derive(Copy, Eq) pub enum Slot {
     State, Seconds, Bytes, Game, Request, Result, Saved, Width, Height, Frames, Version
+    /// One bit for each hotkey that another program has.
+    Taken
 }
 
 pub const STATE_STARTING: u64 = 0
@@ -47,7 +51,7 @@ priv const TEXT_UNITS: u64 = 512
 
 priv fn text_at(t: Text) -> u64 { TEXT_AT + TEXT_UNITS * 2 * match t { .Source => 0, .Error => 1, .File => 2 } }
 priv fn slot_at(s: Slot) -> u64 {
-    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10 }
+    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11 }
 }
 
 /// Makes the page; the recorder does this once.

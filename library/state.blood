@@ -6,7 +6,9 @@ namespace library
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }
-    Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Display { v: u32 }
+    Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart,
+    /// What a hotkey does: the length of a clip, or 0 for a screenshot.
+    KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
 
 @derive(Copy, Eq)
@@ -35,7 +37,12 @@ pub enum Msg {
     Delete
     DeleteNow
     Keep
+    /// Keeps the whole clip again.
+    Whole
     Set { change: Change }
+    /// Waits for the keys of a hotkey, or stops waiting.
+    ChooseKey { index: u64 }
+    AddKey
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
     PickFolder
@@ -70,7 +77,13 @@ pub struct Opened {
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
 /// The recorder, as its status page shows it.
-@derive(Eq) pub struct Recorder { pub running: bool = false, pub failed: bool = false, pub text: str = "", pub bytes: u64 = 0 }
+@derive(Eq) pub struct Recorder {
+    pub running: bool = false, pub failed: bool = false, pub text: str = ""
+    /// One bit for each hotkey another program has.
+    pub taken: u64 = 0
+    /// What a minute takes now, in megabytes, once there is enough to tell.
+    pub minute: Option<u64> = .None
+}
 
 pub struct State {
     pub host: u64
@@ -86,7 +99,16 @@ pub struct State {
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
+    pub cuts: Vec<Cut> = []
+    /// Whether `cuts` has changed since it was saved.
+    pub cut_changed: bool = false
+    /// The hotkey that waits for its keys, and since when the recorder has let go of them.
+    pub choosing: Option<u64> = .None
+    pub let_go: i64 = 0
     pub displays: u32 = 1
+    /// The main display's size.
+    pub screen_w: u32 = 1920
+    pub screen_h: u32 = 1080
     pub microphones: Vec<win.Microphone> = []
     pub listened: i64 = 0
     /// When a volume that was changed is saved and played, or 0. Dragging changes it many times.
@@ -185,13 +207,14 @@ priv fn State.select_to(mut s: State, index: u64) {
 pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
+    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
         .Go(page) => {
             s.close_clip()
             s.selected = []
             s.page = page
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen() }
+            if page == .Settings { s.listen(); s.looked = 0 }
         }
         .Toggle(index) => s.toggle(index)
         .SelectTo(index) => s.select_to(index)
@@ -200,7 +223,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .CloseMenu => {}
         .Open(index) => if index < s.items.len() { s.open_clip(d, index) }
         .More => s.shown = std.num.min(s.shown + 48, MOST_SHOWN)
-        .Play | .Seek { .. } | .Nudge { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo => s.playback(msg)
+        .Play | .Seek { .. } | .Nudge { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
@@ -222,6 +245,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             if doomed.len() == 0 { return }
             // The player holds the file open.
             s.close_clip()
+            for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
+            save_cuts(s.cuts)
             s.page = .Clips
             s.selected = []
             let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
@@ -243,8 +268,26 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .ScreenshotVolume(v) => { s.settings.screenshot_volume = v; s.settle_soon(true); return }
                 .Autostart => s.settings.autostart = !s.settings.autostart
                 .Display(v) => s.settings.display = v
+                .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
+                    let h = s.settings.hotkeys[index]
+                    h.seconds = seconds
+                    s.settings.hotkeys[index] = h
+                }
+                .KeyGone(index) => s.drop_hotkey(index)
             }
             s.save_settings()
+        }
+        .ChooseKey(index) => {
+            let same = s.choosing == .Some(index)
+            s.stop_choosing()
+            if !same { s.start_choosing(index) }
+        }
+        .AddKey => {
+            // Another length than the ones there are.
+            let seconds: u32 = 30
+            for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n }) { seconds = n; break } }
+            s.settings.hotkeys.push(clip.Hotkey { seconds })
+            s.start_choosing(s.settings.hotkeys.len() - 1)
         }
         .PickMicrophone(index) => {
             s.settings.microphone_id = if index is .Some(i) { if i < s.microphones.len() { s.microphones[i].id.clone() } else { "" } } else { "" }
@@ -271,6 +314,53 @@ priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
         let o = move open
         f(mut o)
         s.open = .Some(move o)
+    }
+}
+
+priv fn State.drop_hotkey(mut s: State, index: u64) {
+    let left: Vec<clip.Hotkey> = []
+    for i in 0..s.settings.hotkeys.len() { if i != index { left.push(s.settings.hotkeys[i]) } }
+    s.settings.hotkeys = left
+}
+
+priv fn State.start_choosing(mut s: State, index: u64) needs { win.Os } {
+    s.choosing = .Some(index)
+    s.let_go = 0
+    choose_key(s.window, true)
+}
+
+/// Stops waiting for keys. A hotkey that never got any goes.
+priv fn State.stop_choosing(mut s: State) needs { win.Os } {
+    let .Some(index) = s.choosing else { return }
+    s.choosing = .None
+    s.dirty = true
+    choose_key(s.window, false)
+    if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 { s.drop_hotkey(index) }
+    let _ = win.ask(win.ASK_KEYS, 0, 0)
+}
+
+/// Takes the keys that were pressed for a hotkey.
+priv fn State.choose(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(index) = s.choosing else { return }
+    // The recorder takes its hotkeys back by itself if this window is gone.
+    if s.now - s.let_go > clip.SECOND { s.let_go = s.now; let _ = win.ask(win.ASK_KEYS, 0, 3000) }
+    match chosen_key(s.window) {
+        .Waiting => {}
+        .GaveUp => s.stop_choosing()
+        .Keys { key, with } => {
+            if index >= s.settings.hotkeys.len() { s.stop_choosing(); return }
+            s.dirty = true
+            let h = s.settings.hotkeys[index]
+            h.key = key
+            h.with = with
+            if h.typed() { s.say("${h.name()} would stop working in every other program. Hold Ctrl or Alt with it."); return }
+            for i in 0..s.settings.hotkeys.len() {
+                if i != index && s.settings.hotkeys[i].same(h) { s.say("${h.name()} is one of your hotkeys already"); return }
+            }
+            s.settings.hotkeys[index] = h
+            s.stop_choosing()
+            s.save_settings()
+        }
     }
 }
 
@@ -314,16 +404,18 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 4 } }
-    if s.waiting > 0 || s.settle > 0 || s.open.is_some() { 30 } else { 400 }
+    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
 pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.now = win.now()
     if s.now > s.settle { s.settle_now() }
+    s.choose()
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now
+        s.keep_cuts()
         s.look_at_recorder(d)
         // Another copy of this program was started to update, and left the request on this window.
         if win.Api.remove_prop(s.window, win.wide(UPDATE).view_of()) != 0 { s.update_now(d) }
@@ -351,7 +443,10 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
-        r.bytes = p.get(.Bytes)
+        r.taken = p.get(.Taken)
+        // It changes all the time, and only the settings show it.
+        let held = p.get(.Seconds)
+        if s.page == .Settings && held >= 10 { r.minute = .Some(p.get(.Bytes) * 60 / held / 1_000_000) }
         r.text = if r.failed { p.text(.Error) } else { p.text(.Source) }
         let saved = p.get(.Saved)
         p.close()
@@ -373,6 +468,12 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             let still: Vec<str> = []
             for p in s.selected { if s.items.any({ i => i.path == p }) { still.push(p.clone()) } }
             s.selected = still
+            // An empty list may be a drive that is not there.
+            if s.items.len() > 0 {
+                let left: Vec<Cut> = []
+                for c in s.cuts { if s.items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
+                if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
+            }
             // Forget the thumbnails of files that are gone, and ask for the new ones.
             let keep: Vec<Thumb> = []
             for t in s.thumbs {
@@ -428,13 +529,14 @@ priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.N
     s.close_clip()
     let item = s.items[index].clone()
     let o = Opened { to: item.seconds, item: item.clone() }
+    if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
     if item.video {
         // The thumbnail has the clip's shape. Decoding to the preview's size saves copying 4K.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         let (w, h) = fit(o.w, o.h, PREVIEW_W, PREVIEW_H)
         o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
         o.lead = lead(item.path)
-        if o.player is .Some(p) { p.seek(o.lead); p.play(true); o.playing = true } else { o.broken = true }
+        if o.player is .Some(p) { p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
     } else { d.add(.View { path: item.path.clone() }); s.waiting += 1 }
     s.open = .Some(move o)
     s.page = .Clip
@@ -448,7 +550,14 @@ pub fn fit(w: u32, h: u32, most_w: u32, most_h: u32) -> (u32, u32) {
     } else { (std.num.max((most_h.to_u64() * w.to_u64() / h.to_u64()).to_u32() & 0xffff_fffe, 2), most_h) }
 }
 
-pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHost } {
+/// Saves the cuts if they have changed.
+pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if s.cut_changed { save_cuts(s.cuts) }
+    s.cut_changed = false
+}
+
+pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         if o.player is .Some(p) { p.close() }
         if !o.image.is_none() { let _ = ui.WindowHost.release_image(s.host, o.image.raw.to_u64()) }
@@ -492,6 +601,8 @@ priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHos
 }
 
 priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
+    let cut = Option<Cut>.None
+    let whole: f64 = 0.0
     s.with_open { mut o =>
         let length = o.item.seconds
         // The shortest clip worth keeping.
@@ -505,6 +616,7 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             .To(at) => { o.to = std.num.clamp(at.to_f64() * length, o.from + least, length); goto = .Some(o.to); o.playing = false }
             .MarkFrom => o.from = std.num.clamp(o.at, 0.0, o.to - least)
             .MarkTo => o.to = std.num.clamp(o.at, o.from + least, length)
+            .Whole => { o.from = 0.0; o.to = length }
             _ => {}
         }
         if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length) }
@@ -512,5 +624,10 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             if goto.is_some() { p.seek(o.at + o.lead) }
             p.play(o.playing)
         }
+        whole = length
+        cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to })
+    }
+    if cut is .Some(c) {
+        if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true }
     }
 }

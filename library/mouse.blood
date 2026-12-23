@@ -1,6 +1,7 @@
-/// What the toolkit lacks of the mouse. It moves 24 points for a notch of the wheel where Windows
-/// programs move about 100, and it does not hear the right button. This sits in front of its window,
-/// hands it bigger turns, and remembers where the right button was pressed.
+/// What the toolkit lacks of the mouse and keyboard. It moves 24 points for a notch of the wheel where
+/// Windows programs move about 100, does not hear the right button, and knows only some keys. This
+/// sits in front of its window, hands it bigger turns, remembers where the right button was pressed,
+/// and keeps the keys to itself while a hotkey is being chosen.
 namespace library
 
 priv const WHEEL: u32 = 0x20a
@@ -11,12 +12,48 @@ priv const PROPERTY: [u16; 9] = [86, 105, 97, 108, 80, 114, 111, 99, 0]
 /// "VialMenu" and its NUL, for the window property that holds the last right click.
 priv const MENU: [u16; 9] = [86, 105, 97, 108, 77, 101, 110, 117, 0]
 
+/// "VialKeys": there while a hotkey is being chosen. "VialKey": what was pressed.
+priv const CHOOSING: [u16; 9] = [86, 105, 97, 108, 75, 101, 121, 115, 0]
+priv const CHOSEN: [u16; 8] = [86, 105, 97, 108, 75, 101, 121, 0]
+priv const GAVE_UP: u64 = 1 << 33
+
 @c_fn("vial_library_proc")
 pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } {
     let old = win.Api.get_prop(hwnd, PROPERTY)
     // The bit above the position tells a click in the corner from none.
     if msg == RIGHT_UP { let _ = win.Api.set_prop(hwnd, MENU, l & 0xffff_ffff | 1 << 32) }
+    if win.Api.get_prop(hwnd, CHOOSING) != 0 {
+        // Another window was picked.
+        if msg == 0x8 { let _ = win.Api.set_prop(hwnd, CHOSEN, GAVE_UP) }
+        if msg >= 0x100 && msg <= 0x109 {
+            let key = w.to_u32()
+            // Print Screen is only heard when it is let go.
+            let pressed = msg == 0x100 || msg == 0x104 || (msg == 0x101 || msg == 0x105) && key == 0x2c
+            if pressed && key == 0x1b { let _ = win.Api.set_prop(hwnd, CHOSEN, GAVE_UP) }
+            else if pressed && !clip.is_modifier(key) {
+                let with = held(0x12, clip.ALT) | held(0x11, clip.CTRL) | held(0x10, clip.SHIFT) | held(0x5b, clip.WIN) | held(0x5c, clip.WIN)
+                let _ = win.Api.set_prop(hwnd, CHOSEN, 1 << 32 | with.to_u64() << 16 | (key & 0xffff).to_u64())
+            }
+            return 0
+        }
+    }
     win.Api.call_window_proc(old, hwnd, msg, if msg == WHEEL { faster(w) } else { w }, l)
+}
+
+priv fn held(key: i32, bit: u32) -> u32 needs { win.Api } { if win.Api.key_state(key) < 0 { bit } else { 0 } }
+
+/// Keeps the keys from the toolkit while a hotkey is being chosen.
+pub fn choose_key(hwnd: u64, on: bool) needs { win.Os } {
+    let _ = win.Api.remove_prop(hwnd, CHOSEN)
+    if on { let _ = win.Api.set_prop(hwnd, CHOOSING, 1) } else { let _ = win.Api.remove_prop(hwnd, CHOOSING) }
+}
+
+@derive(Copy) pub enum Choice { Waiting, GaveUp, Keys { key: u32, with: u32 } }
+
+/// What was pressed since `choose_key`.
+pub fn chosen_key(hwnd: u64) -> Choice needs { win.Os } {
+    let v = win.Api.remove_prop(hwnd, CHOSEN)
+    if v == 0 { .Waiting } else if v == GAVE_UP { .GaveUp } else { .Keys { key: (v & 0xffff).to_u32(), with: (v >> 16 & 0xffff).to_u32() } }
 }
 
 /// The turn is the signed 16 bits above the low 16, which hold the keys.

@@ -1,0 +1,55 @@
+/// Where clips are cut, kept in `%APPDATA%\Vial\cuts.json` so that work on a clip is still there
+/// after leaving it or closing the window.
+namespace library
+
+/// The part of a clip that was chosen, in seconds.
+@derive(std.Json, Eq)
+pub struct Cut { pub path: str, pub from: f64, pub to: f64 }
+
+@derive(std.Json) priv struct Cuts { cuts: Vec<Cut> = [] }
+
+priv fn cuts_path() -> str needs { win.Os, std.Unsafe } { "${win.known_folder(win.FOLDER_ROAMING)}\\Vial\\cuts.json" }
+
+pub fn load_cuts() -> Vec<Cut> needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(cuts_path())? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "{}" }
+    try { std.json.decode<Cuts>(text)?.cuts } catch { std.json.Bad { .. } => [] }
+}
+
+pub fn save_cuts(all: Vec<Cut>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let path = cuts_path()
+    let bytes: Vec<u8> = []
+    bytes.push_str(std.json.encode(Cuts { cuts: all.clone() }))
+    // Whole or not at all, so a crash cannot lose every cut.
+    let _ = try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write("${path}.part", bytes)?
+        std.sys.Fs.rename("${path}.part", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Notes where `path` is cut. Keeping all of a clip needs no note.
+pub fn note_cut(mut all: Vec<Cut>, path: str, from: f64, to: f64, length: f64) {
+    let left: Vec<Cut> = []
+    for c in all { if c.path != path { left.push(c.clone()) } }
+    if from > 0.0 || to < length { left.push(Cut { path: path.clone(), from, to }) }
+    all = left
+}
+
+/// Where `path` was cut, if that still makes sense for its length.
+pub fn cut_of(all: Vec<Cut>, path: str, length: f64) -> Option<(f64, f64)> {
+    for c in all { if c.path == path && c.from >= 0.0 && c.from < c.to && c.to <= length + 0.01 { return .Some((c.from, std.num.min(c.to, length))) } }
+    .None
+}
+
+test "a cut is remembered until the whole clip is kept again" {
+    let all: Vec<Cut> = []
+    note_cut(mut all, "a", 2.0, 5.0, 10.0)
+    note_cut(mut all, "b", 0.0, 9.0, 10.0)
+    note_cut(mut all, "a", 3.0, 5.0, 10.0)
+    assert all.len() == 2
+    assert cut_of(all, "a", 10.0) == .Some((3.0, 5.0))
+    assert cut_of(all, "a", 4.0).is_none()
+    note_cut(mut all, "a", 0.0, 10.0, 10.0)
+    assert cut_of(all, "a", 10.0).is_none() && all.len() == 1
+}

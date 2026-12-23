@@ -7,12 +7,13 @@ written in [Blood](https://blood-lang.org).
 
 - It records all the time and picks what to record by itself: the game you are playing, or the
   desktop when there is none. There are no modes.
-- Stream Deck buttons save the last 10 seconds, 30 seconds, minute or 2 minutes, or take a
-  screenshot. Settings has a button that adds them. The menu by the clock does the same.
+- Hotkeys save the last 10 seconds up to 10 minutes, or take a screenshot. Alt + F6 and Alt + F7 to
+  start with; set as many as you like in Settings.
+- Stream Deck buttons do the same without pressing any keys. Settings has a button that adds them.
 - The history is held in memory, encoded by the graphics card. Nothing is written to the disk until
   you save a clip.
 - The window with your clips is a separate program, so it uses nothing while it is closed. It plays,
-  trims, copies and deletes clips, and holds the settings.
+  trims, copies and deletes clips, remembers where you were trimming, and holds the settings.
 - Clips are ordinary MP4 files in `Videos\Vial`, in a folder for each game.
 - New versions show up as a button in the window.
 

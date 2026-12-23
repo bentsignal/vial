@@ -21,9 +21,10 @@ else
   [[ -z "$(git status --porcelain)" ]] || { echo "Commit everything first." >&2; exit 1; }
   [[ "$(git branch --show-current)" == main ]] || { echo "Releases come from main." >&2; exit 1; }
   git fetch --quiet --tags origin
+  git merge-base --is-ancestor origin/main HEAD || { echo "origin/main has commits that are not here. Pull first." >&2; exit 1; }
   last="$(git tag --list 'v0.1.*' --sort=-v:refname | head -n 1)"
   version="0.1.$(( ${last##*.} + 1 ))"
-  blood test clip && blood test recorder && blood test library && blood test streamdeck
+  blood test clip && blood test win && blood test recorder && blood test library && blood test streamdeck
 fi
 
 work="dist/$version"

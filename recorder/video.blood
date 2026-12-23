@@ -10,8 +10,8 @@ priv const REPEAT: i64 = clip.SECOND / 2
 pub fn video_task(s: Shared) needs { win.Os, std.Unsafe } {
     let _ = win.Api.co_initialize(0, 0)
     let _ = win.Api.mf_startup(win.MF_VERSION, 1)
-    // Above normal, so a busy game does not make the recording stutter.
-    let _ = win.Api.thread_priority(win.Api.current_thread(), 1)
+    // Before everything else, so a busy game does not make the recording stutter.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), 15)
     while !quitting(s) {
         let why = try { record(s)?; "" } catch { win.Error { what, hr } => win.Error { what, hr }.text() }
         if why.len() > 0 {
@@ -69,6 +69,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     let sent: i64 = 0
     let tick: i64 = 0
     let frames: u64 = 0
+    let done: Vec<win.Packet> = []
 
     let result = try {
         loop {
@@ -104,7 +105,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     // A window can vanish between being seen and being captured: try again soon.
                     input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                 }
-                s.ring.with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes()) }
+                let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes()) }
                 s.page.set(.Frames, frames)
             }
 
@@ -141,7 +142,8 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
             }
 
             // Before sending: this is also where the encoder says it can take another picture.
-            for p in encoder.poll()? { keep(s, settings.hevc, p) }
+            for p in move encoder.poll()? { done.push(move p) }
+            if done.len() > 0 { keep(s, settings.hevc, mut done) }
             if encoder.ready() {
                 let pick: Option<u64> = if drawn { .Some(encoder.next()) } else if at - sent >= REPEAT { last } else { .None }
                 if pick is .Some(ix) {
@@ -159,12 +161,16 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     if move result is .Some(e) { fail e }
 }
 
-/// Puts an encoded frame in the ring.
-priv fn keep(s: Shared, hevc: bool, p: win.Packet) needs { win.Os, std.Unsafe } {
-    let bytes: Vec<u8> = Vec.with_capacity(p.bytes.len())
-    s.ring.with { mut r =>
-        clip.append_frame(p.bytes, hevc, mut bytes, mut r.format.params)
-        if bytes.len() > 0 { r.push_video(p.at, p.key, bytes) }
+/// Puts encoded frames in the ring. While a clip is being copied out of it they wait in `done`:
+/// a moment's wait here would cost the recording a picture.
+priv fn keep(s: Shared, hevc: bool, mut done: Vec<win.Packet>) needs { win.Os, std.Unsafe } {
+    let _ = s.ring.try_with { mut r =>
+        for p in done {
+            let bytes: Vec<u8> = Vec.with_capacity(p.bytes.len())
+            clip.append_frame(p.bytes, hevc, mut bytes, mut r.format.params)
+            if bytes.len() > 0 { r.push_video(p.at, p.key, bytes) }
+        }
+        done.clear()
     }
     if s.page.get(.State) != win.STATE_RECORDING { s.page.set(.State, win.STATE_RECORDING) }
 }

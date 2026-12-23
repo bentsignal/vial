@@ -1,6 +1,9 @@
 /// The notification-area icon and the hidden window that requests arrive at.
 namespace recorder
 
+/// What Windows sends for a hotkey.
+pub const HOTKEY: u32 = 0x312
+
 /// Letting go of the left or right mouse button on the icon.
 pub const CLICK: u64 = 0x202
 pub const RIGHT_CLICK: u64 = 0x205
@@ -16,7 +19,7 @@ pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api }
     // The shell sends the icon's clicks straight here, past the message loop. Requests arrive here
     // only while the menu is up, which has a loop of its own. Both close the menu and go in line.
     let click = msg == win.FROM_TRAY && (l & 0xffff == CLICK || l & 0xffff == RIGHT_CLICK)
-    if click || msg >= win.ASK_CLIP && msg <= win.ASK_SOUND {
+    if click || msg == HOTKEY || msg >= win.ASK_CLIP && msg <= win.ASK_KEYS {
         let _ = win.Api.end_menu()
         let _ = win.Api.post_message(hwnd, msg, w, l)
         return 0
@@ -75,15 +78,15 @@ pub fn Tray.remove(t: Tray) needs { win.Os } { let _ = win.Api.notify_icon(2, t.
 @derive(Copy, Eq) pub enum Choice { Nothing, Library, Update, Clip { seconds: u32 }, Screenshot, Folder, Quit }
 
 /// Shows the menu at the pointer and waits for a choice.
-pub fn Tray.menu(t: Tray, longest: u32) -> Choice needs { win.Os } {
+pub fn Tray.menu(t: Tray, s: clip.Settings) -> Choice needs { win.Os } {
     let menu = win.Api.create_menu()
     let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Vial").view_of())
     let _ = win.Api.append_menu(menu, 0, 2, win.wide("Open clips folder").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
     for seconds in [10u32, 30, 60, 120] {
-        if seconds <= longest { let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}").view_of()) }
+        if seconds <= s.seconds { let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}${shortcut(s, seconds)}").view_of()) }
     }
-    let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot").view_of())
+    let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot${shortcut(s, 0)}").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
     let _ = win.Api.append_menu(menu, 0, 5, win.wide("Update Vial").view_of())
     let _ = win.Api.append_menu(menu, 0, 4, win.wide("Quit Vial").view_of())
@@ -107,6 +110,12 @@ pub fn Tray.menu(t: Tray, longest: u32) -> Choice needs { win.Os } {
         n if n > 100 => .Clip((n - 100).to_u32())
         _ => .Nothing
     }
+}
+
+/// The hotkey that does the same, for the right of the menu.
+priv fn shortcut(s: clip.Settings, seconds: u32) -> str {
+    for h in s.hotkeys { if h.seconds == seconds && h.key != 0 { return "\t${h.name()}" } }
+    ""
 }
 
 pub fn length(seconds: u32) -> str {

@@ -9,7 +9,7 @@
 namespace recorder
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, Proc, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.Opened, Proc, std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         let first = if args.len() > 0 { args[0].clone() } else { "" }
         // The installer runs the program around installs and expects it to finish at once.
@@ -75,8 +75,23 @@ priv fn open_library(args: str) needs { win.Os } {
     win.open_path("${dir}VialLibrary.exe", args)
 }
 
-priv fn run(show_library: bool) -> u8 needs { win.Os, Proc, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+/// Vial needs little of the processor, but at the right moment: a game that uses all of it must not
+/// hold up the recording. Tasks that can wait lower themselves again.
+priv fn stay_awake() needs { win.Os, std.Unsafe } {
+    // ABOVE_NORMAL_PRIORITY_CLASS
+    let _ = win.Api.priority_class(win.Api.current_process(), 0x8000)
+    // ProcessPowerThrottling, version 1: neither slow this process nor ignore its timers because
+    // it has no window.
+    let p = win.zalloc(12)
+    win.wr32(p, 0, 1)
+    win.wr32(p, 4, 5)
+    let _ = win.Api.process_information(win.Api.current_process(), 4, p, 12)
+    win.Api.mem_free(p)
+}
+
+priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
     let _ = win.Api.co_initialize(0, 2)
+    stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
     let settings = load_settings()
     set_autostart(settings.autostart)
@@ -105,6 +120,31 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, Proc, std.Unsafe, std.sys.
     0
 }
 
+priv const KEYS_TIMER: u64 = 2
+/// Each hotkey has four numbers: for itself, and with Ctrl, Shift or both held down as well.
+priv const MOST_HOTKEYS: u64 = 16
+
+/// Asks Windows for these hotkeys in place of the ones before, and notes which it refuses.
+priv fn hotkeys(s: Shared, hwnd: u64, all: Vec<clip.Hotkey>) needs { win.Os, std.Unsafe } {
+    let _ = win.Api.kill_window_timer(hwnd, KEYS_TIMER)
+    for id in 0..(MOST_HOTKEYS * 4).to_i32() { let _ = win.Api.unregister_hotkey(hwnd, id) }
+    let taken: u64 = 0
+    let n = std.num.min(all.len(), MOST_HOTKEYS)
+    // MOD_NOREPEAT
+    for i in 0..n {
+        let h = all[i]
+        if h.key != 0 && win.Api.register_hotkey(hwnd, (i * 4).to_i32(), h.with | 0x4000, h.key) == 0 { taken |= 1 << i }
+    }
+    // Only where no hotkey of the user's own is meant.
+    for i in 0..n {
+        let more = all[i].also()
+        for k in 0..more.len() {
+            if all[i].key != 0 && taken >> i & 1 == 0 { let _ = win.Api.register_hotkey(hwnd, (i * 4 + k + 1).to_i32(), more[k] | 0x4000, all[i].key) }
+        }
+    }
+    s.page.set(.Taken, taken)
+}
+
 /// Handles requests and the tray until it is time to quit.
 priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let tray = Tray.new(hwnd)
@@ -113,19 +153,24 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
     let _ = win.Api.set_window_timer(hwnd, 1, 2000, 0)
     let msg = win.zalloc(win.SIZEOF_MSG)
     let shown = ""
+    let chimes = Chimes.new()
+    hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() }))
+    // Presses are answered at once, however busy the game keeps the processor.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), 2)
     while win.Api.get_message(msg, 0, 0, 0) > 0 {
         let kind = win.rd32(msg, 8)
         let w = win.rd64(msg, 16)
         let l = win.rd64(msg, 24)
         match kind {
-            win.ASK_CLIP => request(s, .Clip { id: w, seconds: l.to_u32(), at: win.now() })
-            win.ASK_SCREENSHOT => request(s, .Screenshot(w))
+            win.ASK_CLIP => request(s, chimes, .Clip { id: w, seconds: l.to_u32(), at: win.now() })
+            win.ASK_SCREENSHOT => request(s, chimes, .Screenshot(w))
             win.ASK_LIBRARY => open_library("")
-            win.ASK_SOUND => request(s, .Sound { screenshot: l == 1 })
+            win.ASK_SOUND => chimes.play(s.control.with({ mut c => c.settings.clone() }), l == 1)
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = load_settings()
                 set_autostart(new.autostart)
+                hotkeys(s, hwnd, new.hotkeys)
                 s.control.with { mut c =>
                     // Only what changes the encoded video starts the recording again.
                     let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
@@ -134,17 +179,27 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
                     c.settings = new.clone()
                 }
             }
+            win.ASK_KEYS => {
+                hotkeys(s, hwnd, if l > 0 { [] } else { s.control.with({ mut c => c.settings.hotkeys.clone() }) })
+                if l > 0 { let _ = win.Api.set_window_timer(hwnd, KEYS_TIMER, l.to_u32(), 0) }
+            }
+            HOTKEY => {
+                let all = s.control.with { mut c => c.settings.hotkeys.clone() }
+                if w / 4 < all.len() {
+                    let h = all[w / 4]
+                    request(s, chimes, if h.seconds == 0 { .Screenshot(0) } else { .Clip { id: 0, seconds: h.seconds, at: win.now() } })
+                }
+            }
             win.FROM_TRAY => {
                 let what = l & 0xffff
                 // Left click or double click; right click.
                 if what == CLICK { open_library("") }
                 if what == RIGHT_CLICK {
-                    let longest = s.control.with { mut c => c.settings.seconds }
-                    match tray.menu(longest) {
+                    match tray.menu(s.control.with({ mut c => c.settings.clone() })) {
                         .Library => open_library("")
                         .Update => open_library("--update")
-                        .Clip(seconds) => request(s, .Clip { id: 0, seconds, at: win.now() })
-                        .Screenshot => request(s, .Screenshot(0))
+                        .Clip(seconds) => request(s, chimes, .Clip { id: 0, seconds, at: win.now() })
+                        .Screenshot => request(s, chimes, .Screenshot(0))
                         .Folder => { let dir = folder(s); let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(dir, "") }
                         .Quit => {
                             // WM_CLOSE: quitting means all of Vial, so its window goes too.
@@ -158,7 +213,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
             }
             win.FROM_SHELL => if w == taskbar { tray.show(shown, true, true) }
             _ => {
-                if kind == 0x113 {
+                if kind == 0x113 && w == KEYS_TIMER { hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() })) }
+                else if kind == 0x113 {
                     let failed = s.page.get(.State) == win.STATE_FAILED
                     let tip = if failed { "Vial: ${s.page.text(.Error)}" } else { "Vial is recording ${s.page.text(.Source)}" }
                     if tip != shown { tray.show(tip, !failed, false); shown = tip }
@@ -171,7 +227,11 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs } 
     tray.remove()
 }
 
-priv fn request(s: Shared, r: Request) needs { win.Os } {
+/// Answers with a sound, then leaves the work to the save task.
+priv fn request(s: Shared, chimes: Chimes, r: Request) needs { win.Os, std.Unsafe } {
+    let settings = s.control.with { mut c => c.settings.clone() }
+    chimes.play(settings, r is .Screenshot(_))
+    if r is .Clip { seconds, at, .. } { s.ring.with { mut g => g.keep(at - seconds.to_i64() * clip.SECOND) } }
     s.control.with { mut c => c.requests.push(r) }
     let _ = win.Api.set_event(s.wake)
 }

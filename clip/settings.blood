@@ -19,6 +19,7 @@ pub struct Settings {
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Vial`.
     pub folder: str = ""
+    pub hotkeys: Vec<Hotkey> = first_hotkeys()
     /// The sounds when something is saved, and how loud they are, in percent.
     pub clip_sound: bool = true
     pub clip_volume: u32 = 50
@@ -50,14 +51,31 @@ pub fn Settings.size(s: Settings, display_w: u32, display_h: u32) -> (u32, u32) 
     ((w + 1) & 0xffff_fffe, s.height & 0xffff_fffe)
 }
 
-/// The most a clip can take, in megabytes, with sound.
-pub fn Settings.megabytes(s: Settings, seconds: u32) -> u64 { (s.mbps.to_u64() * 1000 + 192) * seconds.to_u64() / 8000 }
+/// What a clip takes in a busy game, in megabytes, with sound. Encoders spend all they are given,
+/// whatever the resolution, frame rate or format; only small pictures cannot use a high quality.
+/// `CEILING`, in thousandths of a bit for each pixel, was measured with NVIDIA's encoder.
+pub fn Settings.megabytes(s: Settings, seconds: u32, display_w: u32, display_h: u32) -> u64 {
+    let (w, h) = s.size(display_w, display_h)
+    let most = w.to_u64() * h.to_u64() * s.fps.to_u64() * CEILING / 1_000_000
+    (std.num.min(s.mbps.to_u64() * 1000, most) + 192) * seconds.to_u64() / 8000
+}
+
+priv const CEILING: u64 = 2200
 
 test "settings keep defaults for missing fields and refuse silly ones" {
     let s = Settings.read("{\"seconds\":60,\"fps\":1000}")
     assert s.seconds == 60 && s.fps == 120 && s.mbps == 20 && s.clip_sound && s.screenshot_sound
     assert Settings.read("not json") == Settings {}
     assert Settings.read(std.json.encode(s)) == s
+}
+
+test "a clip's size follows the settings" {
+    let s = Settings { mbps: 20, height: 1080, fps: 60 }
+    assert s.megabytes(60, 2560, 1440) == 151
+    s.mbps = 80
+    s.height = 720
+    s.fps = 30
+    assert s.megabytes(60, 2560, 1440) == 457
 }
 
 test "sounds that were off stay off" {

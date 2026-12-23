@@ -38,6 +38,8 @@ pub fn Desk.quit(d: Desk) needs { win.Os } {
 
 pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
+    // A new clip gets its picture while the game goes on.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     loop {
         let (jobs, quit) = d.inbox.with { mut i => (std.mem.take(mut i.jobs), i.quit) }
         if quit { return }

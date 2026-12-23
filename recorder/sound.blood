@@ -3,12 +3,14 @@
 /// always line up.
 namespace recorder
 
-/// Sound arrives late by up to a device period; wait this long before encoding a moment.
-priv const SLACK: i64 = win.RATE / 12
+/// Wait this long before encoding a moment: sound arrives late by up to a device period, and
+/// finding Vial's own takes the first tenth of a second of it.
+priv const SLACK: i64 = win.RATE * 3 / 10
 
-pub fn sound_task(s: Shared) needs { win.Os, std.Unsafe } {
+pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
     let _ = win.Api.co_initialize(0, 0)
     let _ = win.Api.mf_startup(win.MF_VERSION, 1)
+    let _ = win.Api.thread_priority(win.Api.current_thread(), 1)
     while !quitting(s) {
         // Clips without sound are better than no clips: try again until it works.
         let _ = try { listen(s)?; true } catch { win.Error { .. } => false }
@@ -42,13 +44,17 @@ priv fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
     i.listener = .None
 }
 
-priv fn listen(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
+priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.Error } {
     let encoder = win.Aac.open()?
     defer encoder.close()
     let output = Input_ { output: true }
     let microphone = Input_ { output: false }
+    // What Vial plays itself, which does not belong in clips.
+    let own: Option<win.Listener> = .None
+    let echo = win.Echo {}
     let mix = win.Mix.new(win.now())
     let checked: i64 = 0
+    let done: Vec<win.Packet> = []
     let result = try {
         loop {
             let now = win.now()
@@ -58,20 +64,25 @@ priv fn listen(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                 if stop { break }
                 output.check(sound, "")
                 microphone.check(mic, device)
+                if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             output.drain(mut mix)
             microphone.drain(mut mix)
+            let failed = if own is .Some(l) { try { echo.drain(l, mut mix)?; false } catch { win.Error { .. } => true } } else { false }
+            if failed { if std.mem.take(mut own) is .Some(l) { l.close() } }
             // After sleep or a stall, carry on from now rather than encode the gap.
             if now - win.sample_time(mix.start) > 5 * clip.SECOND { mix = win.Mix.new(now) }
             while mix.take(now, SLACK) is .Some(ready) {
                 let (index, pcm) = ready
-                for p in encoder.encode(win.sample_time(index), pcm)? { s.ring.with { mut r => r.push_audio(p.at, p.bytes) } }
+                for p in move encoder.encode(win.sample_time(index), pcm)? { done.push(move p) }
             }
+            if done.len() > 0 { let _ = s.ring.try_with { mut r => for p in done { r.push_audio(p.at, p.bytes) }; done.clear() } }
             win.Api.sleep(20)
         }
         Option<win.Error>.None
     } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
     output.shut()
     microphone.shut()
+    if own is .Some(l) { l.close() }
     if move result is .Some(e) { fail e }
 }

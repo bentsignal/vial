@@ -1,5 +1,26 @@
 # Working on Vial
 
+A clip recorder for Windows in [Blood](https://blood-lang.org). It exists to be light and to just work:
+no Electron, no bloat, no modes, next to no processor, memory or disk while it runs.
+
+- Making a change: [.agents/skills/vial-change](.agents/skills/vial-change/SKILL.md)
+- Releasing: [.agents/skills/vial-release](.agents/skills/vial-release/SKILL.md). Only when the owner asks.
+
+This repository is public. Keep names, machine paths and keys out of it.
+
+## What must stay true
+
+- Recording never stutters: not while a clip is saved, not in a game that uses the whole computer. The
+  video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
+  `python tools/smooth.py` and again with as many busy processes as the processor has cores.
+- A press is answered with a sound at once, before anything is saved.
+- Vial's own sounds are not in clips (`Echo` in `win/audio.blood`).
+- Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
+- Settings from older versions keep working: new fields have defaults.
+- Pages do not move as things load. Have what a page shows ready before it is drawn.
+- Deleting asks first and goes to the recycle bin.
+- Look: dark, near-black red. The icon is a slim vial with a black cap, no drips, no bright light.
+
 | Folder | What it is |
 | --- | --- |
 | `clip` | Pure code with tests: the ring of encoded video, H.264/HEVC units, MP4, settings, what counts as a game |
@@ -9,20 +30,17 @@
 | `streamdeck` | `VialDeck.exe` and the manifest: the Stream Deck plugin |
 
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
-plugin can be older than the app, so keep the message numbers and the page's layout as they are.
+plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
-- `blood check --all-errors`, `blood test clip` (also `recorder`, `library`, `streamdeck`)
+- `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.
   Without the second step the program has a console and no icon.
 - Icons: `tools/vial.py` renders `assets/render/*.png` in Blender (`scene`, `cutout`, `lens`, at 1024), then
   `python tools/icon.py` cuts every icon from them. Sounds: `python tools/sound.py`, which names its CC0 sources.
 - Built with Blood 0.0.19. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
 
-## Releases
+## Trying it out
 
-One track, and only this repository's owner can make them, because the files are signed:
-
-    bash tools/release.sh
-
-It builds, signs, packs with Velopack and publishes the next `v0.1.N` on GitHub. Installed copies read
-`releases/latest/download/releases.win.json`. `--pack VERSION` stops before publishing.
+One recorder runs per user, and every copy, also from another worktree, shares `%APPDATA%\Vial`. Quit the
+running one first (`out/Vial.exe quit`), put a `folder` of your own in `settings.json`, and afterwards put
+the settings back as they were. With `"autostart": true` a test copy starts with Windows.

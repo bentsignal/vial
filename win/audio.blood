@@ -9,6 +9,29 @@ pub const AAC_FRAME: u64 = 1024
 /// One audio device being recorded.
 pub struct Listener { client: u64, capture: u64, scratch: u64, pub device: str, next: i64 = -1 }
 
+/// Windows opens some devices in its own time and tells an object when it is done. Vial asks
+/// instead, so the object only has to exist.
+@c_fn("vial_opened_query") pub fn opened_query(me: u64, iid: u64, out: u64) -> i32 needs { Api } {
+    let kind: [u8; 4] = [0, 0, 0, 0]
+    let _ = Api.copy_out(mut kind, iid, 4)
+    let first = kind[0].to_u32() | kind[1].to_u32() << 8 | kind[2].to_u32() << 16 | kind[3].to_u32() << 24
+    // IUnknown, IAgileObject, IActivateAudioInterfaceCompletionHandler; the first has data after its zeros.
+    let kind: [u8; 4] = [0, 0, 0, 0]
+    let _ = Api.copy_out(mut kind, iid + 8, 4)
+    let yes = first == 0 && kind[0] == 0xc0 || first == 0x94ea_2b94 || first == 0x41d9_49ab
+    // The object keeps its own address in its last field.
+    Api.copy_mem(out, me + if yes { 40 } else { 48 }, 8)
+    if yes { 0 } else { -2147467262 }
+}
+@c_fn("vial_opened_count") pub fn opened_count(_me: u64) -> u32 { 1 }
+@c_fn("vial_opened_done") pub fn opened_done(_me: u64, _operation: u64) -> i32 { 0 }
+
+pub shareable extern service Opened {
+    @c_symbol("vial_opened_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("vial_opened_count") fn count() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("vial_opened_done") fn done() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+}
+
 @derive(Eq) pub struct Microphone { pub id: str, pub name: str }
 
 /// The microphones that are connected.
@@ -97,22 +120,60 @@ pub fn Listener.open(output: bool, wanted: str) -> Listener needs { Os, std.Unsa
     let hr = Call.guid_ctx_out(method(device, IMMDevice_Activate), device, [IID_IAudioClient], 0x17, 0, mut client)
     let id = device_id(device)
     ok(hr, "open the audio device")?
+    listen_to(client, id, output)?
+}
+
+/// Records only what this program itself plays.
+pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
+    // An object whose methods are at its first field: a table of four functions. It is never
+    // freed, because Windows may still be holding it.
+    let handler = zalloc(56)
+    wr64(handler, 0, handler + 8)
+    wr64(handler, 8, Opened.query().raw())
+    wr64(handler, 16, Opened.count().raw())
+    wr64(handler, 24, Opened.count().raw())
+    wr64(handler, 32, Opened.done().raw())
+    wr64(handler, 40, handler)
+    // A PROPVARIANT with a VT_BLOB: process loopback, this process, include it.
+    let params = zalloc(48)
+    defer Api.mem_free(params)
+    wr32(params, 0, 65)
+    wr32(params, 8, 12)
+    wr64(params, 16, params + 24)
+    wr32(params, 24, 1)
+    wr32(params, 28, Api.process_id())
+    let operation: u64 = 0
+    ok(Api.activate_audio(wide("VAD\\Process_Loopback"), [IID_IAudioClient], params, handler, mut operation), "listen to Vial's own sounds")?
+    defer release(operation)
+    let client: u64 = 0
+    for _ in 0..100 {
+        wr32(params, 40, 0x8000_000e)
+        let _ = Call.i2(method(operation, 3), operation, params + 40, params + 32)
+        client = rd64(params, 32)
+        if client != 0 { break }
+        Api.sleep(10)
+    }
+    listen_to(some(client, "listen to Vial's own sounds")?, "", true)?
+}
+
+/// Starts recording. `loopback` is what an output plays.
+priv fn listen_to(client: u64, id: str, loopback: bool) -> Listener needs { Os, std.Unsafe } fails { Error } {
     let scratch = zalloc(64)
-    // 16-bit stereo at 48 kHz; Windows converts from whatever the device runs at.
-    wr16(scratch, 0, 1)
+    // Stereo floats at 48 kHz; Windows converts from whatever the device runs at.
+    wr16(scratch, 0, 3)
     wr16(scratch, 2, 2)
     wr32(scratch, 4, 48_000)
-    wr32(scratch, 8, 192_000)
-    wr16(scratch, 12, 4)
-    wr16(scratch, 14, 16)
-    let flags: u64 = 0x8800_0000 | if output { 0x20000 } else { 0 }
+    wr32(scratch, 8, 384_000)
+    wr16(scratch, 12, 8)
+    wr16(scratch, 14, 32)
+    let flags: u64 = 0x8800_0000 | if loopback { 0x20000 } else { 0 }
     let hr = Call.i6(method(client, IAudioClient_Initialize), client, 0, flags, 5_000_000, 0, scratch, 0)
     if hr < 0 { release(client) }
     ok(hr, "listen to the audio device")?
     let capture: u64 = 0
     ok(Call.guid_out(method(client, IAudioClient_GetService), client, [IID_IAudioCaptureClient], mut capture), "read from the audio device")?
     ok(Call.i0(method(client, IAudioClient_Start), client), "start the audio device")?
-    Listener { client, capture, scratch, device: id }
+    Listener { client, capture, scratch, device: id.clone() }
 }
 
 pub fn Listener.close(l: Listener) needs { Os, std.Unsafe } {
@@ -123,44 +184,172 @@ pub fn Listener.close(l: Listener) needs { Os, std.Unsafe } {
 }
 
 /// Sound waiting to be encoded: interleaved stereo from sample `start` of the clock on.
-pub struct Mix { samples: Vec<i32> = [], pub start: i64 }
+pub struct Mix { samples: Vec<f32> = [], pub start: i64 }
 
 priv fn sample_index(at: i64) -> i64 { at / 10_000 * RATE / 1000 + at % 10_000 * RATE / 10_000_000 }
 
 pub fn Mix.new(at: i64) -> Mix { Mix { start: sample_index(at) } }
 
-/// Adds everything the device has recorded to `mix`. Fails when the device goes away.
-pub fn Listener.drain(mut l: Listener, mut mix: Mix) needs { Os, std.Unsafe } fails { Error } {
+/// A piece of sound as Windows hands it over: where it is, how long, and when it was heard.
+@derive(Copy) priv struct Piece { data: u64, frames: u64, silent: bool, at: i64 }
+
+/// The next piece, which must be given back with `done`. Fails when the device goes away.
+priv fn Listener.piece(l: Listener) -> Option<Piece> needs { Os, std.Unsafe } fails { Error } {
     let s = l.scratch
-    loop {
-        // data, frames, flags, device position, performance-counter time
-        let hr = Call.i5(method(l.capture, IAudioCaptureClient_GetBuffer), l.capture, s, s + 8, s + 12, s + 16, s + 24)
-        ok(hr, "read sound")?
-        let frames = rd32(s, 8).to_u64()
-        // AUDCLNT_S_BUFFER_EMPTY
-        if hr != 0 || frames == 0 { break }
-        let data = rd64(s, 0)
-        let flags = rd32(s, 12)
-        let at = sample_index(rd64(s, 24).to_i64())
-        // Packets follow on from each other; only a real gap moves the position.
-        let drift = at - l.next
-        if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = at }
-        if flags & 2 == 0 { mix.add(l.next, data, frames) }
-        l.next += frames.to_i64()
-        ok(Call.i1(method(l.capture, IAudioCaptureClient_ReleaseBuffer), l.capture, frames), "release sound")?
+    // data, frames, flags, device position, performance-counter time
+    let hr = Call.i5(method(l.capture, IAudioCaptureClient_GetBuffer), l.capture, s, s + 8, s + 12, s + 16, s + 24)
+    ok(hr, "read sound")?
+    let frames = rd32(s, 8).to_u64()
+    // AUDCLNT_S_BUFFER_EMPTY
+    if hr != 0 || frames == 0 { return .None }
+    .Some(Piece { data: rd64(s, 0), frames, silent: rd32(s, 12) & 2 != 0, at: sample_index(rd64(s, 24).to_i64()) })
+}
+
+priv fn Listener.done(l: Listener, p: Piece) needs { Os, std.Unsafe } fails { Error } {
+    ok(Call.i1(method(l.capture, IAudioCaptureClient_ReleaseBuffer), l.capture, p.frames), "release sound")?
+}
+
+/// Adds everything the device has recorded to `mix`.
+pub fn Listener.drain(mut l: Listener, mut mix: Mix) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        // Pieces follow on from each other; only a real gap moves the position.
+        let drift = p.at - l.next
+        if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = p.at }
+        if !p.silent { mix.add(l.next, p.data, p.frames) }
+        l.next += p.frames.to_i64()
+        l.done(p)?
     }
 }
 
+/// Takes Vial's own sounds out of what the output played. The two recordings hold the very same
+/// samples, but Windows is only roughly right about when: each sound's place is found by comparing.
+pub struct Echo {
+    /// The sound so far, until its place is known.
+    sound: Vec<f32> = []
+    /// Where Windows says it started, and where the next piece of it belongs.
+    at: i64 = 0
+    next: i64 = -1
+    quiet: u64 = 0
+    place: Place = .Silent
+}
+
+@derive(Copy, Eq) priv enum Place { Silent, Sought, Known { lag: i64 }, Lost }
+
+/// How much of a sound is compared, and how far off its time may be, in samples.
+priv const COMPARED: u64 = 4800
+priv const REACH: u64 = 2400
+
+/// Takes what `l`, from `Listener.open_own`, has heard out of `mix`.
+pub fn Echo.drain(mut e: Echo, l: Listener, mut mix: Mix) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let heard: Vec<f32> = Vec.with_capacity(p.frames * 2)
+        let data = std.ffi.Ptr.from_raw<f32>(p.data)
+        if !p.silent { for i in 0..p.frames * 2 { heard.push(data.read_at(i)) } }
+        l.done(p)?
+        e.hear(p.at, p.frames, heard, mut mix)
+    }
+    if e.place == .Sought && e.sound.len() >= COMPARED * 2 {
+        if mix.place_of(e.at, e.sound) is .Some(lag) {
+            e.place = if lag == NOWHERE { .Lost } else { .Known(lag) }
+            if lag != NOWHERE { mix.take_out(e.at + lag, e.sound) }
+            e.sound.clear()
+        }
+    }
+}
+
+priv fn Echo.hear(mut e: Echo, time: i64, frames: u64, heard: Vec<f32>, mut mix: Mix) {
+    let loud = heard.any({ x => x > 0.00001 || x < -0.00001 })
+    // Time only jumps where one sound stops or another starts.
+    let jumped = time - e.next > 8 || time - e.next < -8
+    let at = if jumped { time } else { e.next }
+    if jumped || e.quiet > COMPARED { e.place = .Silent; e.sound.clear() }
+    e.next = at + frames.to_i64()
+    e.quiet = if loud { 0 } else { e.quiet + frames }
+    if e.place == .Silent {
+        if !loud { return }
+        e.place = .Sought
+        e.at = at
+    }
+    match e.place {
+        .Known(lag) => if loud { mix.take_out(at + lag, heard) }
+        .Sought => { for x in heard { e.sound.push(x) }; while e.sound.len() < (e.next - e.at).to_u64() * 2 { e.sound.push(0.0) } }
+        _ => {}
+    }
+}
+
+priv const NOWHERE: i64 = 1_000_000
+
+priv fn Mix.take_out(mut m: Mix, at: i64, sound: [f32]) {
+    m.reach(at + (sound.len() / 2).to_i64())
+    for i in 0..sound.len() {
+        let to = (at - m.start) * 2 + i.to_i64()
+        if to >= 0 && to.to_u64() < m.samples.len() { m.samples[to.to_u64()] -= sound[i] }
+    }
+}
+
+/// How far from `at` the start of `sound` is in the mix, `NOWHERE` when it is not, or nothing when
+/// the mix does not reach far enough yet.
+priv fn Mix.place_of(m: Mix, at: i64, sound: [f32]) -> Option<i64> {
+    let from = at - REACH.to_i64() - m.start
+    if from < 0 { return .Some(NOWHERE) }
+    let first = from.to_u64()
+    if m.samples.len() < (first + REACH * 2 + COMPARED) * 2 { return .None }
+    let ours = edges(sound[0..COMPARED * 2])
+    let all = edges(m.samples[first * 2..(first + REACH * 2 + COMPARED) * 2])
+    let power: f32 = 0.0
+    for x in ours { power += x * x }
+    if power <= 0.0 { return .Some(NOWHERE) }
+    let best: f32 = 0.0
+    let place: u64 = 0
+    for lag in 0..REACH * 2 {
+        let sum: f32 = 0.0
+        for i in 0..ours.len() { sum += ours[i] * all[lag + i] }
+        if sum > best { best = sum; place = lag }
+    }
+    // Found, it has exactly the strength it was played with; other sound blurs that a little.
+    let strength = best / power
+    .Some(if strength > 0.6 && strength < 1.6 { place.to_i64() - REACH.to_i64() } else { NOWHERE })
+}
+
+/// Left and right together, with the low notes turned down: games are loudest there.
+priv fn edges(x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(x.len() / 2)
+    let before: f32 = if x.len() > 1 { x[0] + x[1] } else { 0.0 }
+    for i in 0..x.len() / 2 {
+        let now = x[i * 2] + x[i * 2 + 1]
+        out.push(now - 0.95 * before)
+        before = now
+    }
+    out
+}
+
+/// Makes room up to sample `end` of the clock.
+priv fn Mix.reach(mut m: Mix, end: i64) {
+    let need = (end - m.start) * 2
+    // A clock jump must not ask for hours of silence.
+    if need > 4_000_000 { return }
+    while (m.samples.len()).to_i64() < need { m.samples.push(0.0) }
+}
+
 priv fn Mix.add(mut m: Mix, at: i64, data: u64, frames: u64) needs { std.Unsafe } {
-    let p = std.ffi.Ptr.from_raw<i16>(data)
+    let p = std.ffi.Ptr.from_raw<f32>(data)
     let from: u64 = if at < m.start { (m.start - at).to_u64() } else { 0 }
     if from >= frames { return }
     let to = ((at - m.start) + from.to_i64()).to_u64() * 2
     let need = to + (frames - from) * 2
     // A clock jump must not ask for hours of silence.
     if need > 4_000_000 { return }
-    while m.samples.len() < need { m.samples.push(0) }
-    for i in 0..(frames - from) * 2 { m.samples[to + i] += p.read_at(from * 2 + i).to_i32() }
+    while m.samples.len() < need { m.samples.push(0.0) }
+    for i in 0..(frames - from) * 2 { m.samples[to + i] += p.read_at(from * 2 + i) }
+}
+
+/// Programs that are loud together add up to more than fits. Bends what is too loud instead of
+/// cutting it off, which crackles.
+priv fn soft(x: f32) -> f32 {
+    let a = std.f32.abs(x)
+    if a <= 0.8 { return x }
+    let y = 0.8 + 0.2 * (1.0 - 1.0 / (1.0 + (a - 0.8) * 5.0))
+    if x < 0.0 { 0.0 - y } else { y }
 }
 
 /// Takes the next AAC frame's worth once the clock is past it by `slack` samples, silence and all.
@@ -169,7 +358,7 @@ pub fn Mix.take(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<u8>)> {
     let pcm: Vec<u8> = Vec.with_capacity(AAC_FRAME * 4)
     let have = std.num.min(m.samples.len(), AAC_FRAME * 2)
     for i in 0..AAC_FRAME * 2 {
-        let v = if i < have { std.num.clamp(m.samples[i], -32768, 32767) } else { 0 }
+        let v = if i < have { (soft(m.samples[i]) * 32767.0).to_i32() } else { 0 }
         pcm.push_u16_le((v & 0xffff).to_u16())
     }
     m.samples.drop_front(have)
@@ -253,3 +442,30 @@ pub fn Aac.encode(a: Aac, at: i64, pcm: Vec<u8>) -> Vec<Packet> needs { Os, std.
 }
 
 pub fn Aac.close(a: Aac) needs { Os, std.Unsafe } { release(a.mft); Api.mem_free(a.scratch) }
+
+test "a sound of Vial's own is found among others and taken out" {
+    let sound: Vec<f32> = []
+    let mix = Mix { start: 1000 }
+    let game: Vec<f32> = []
+    let a: u32 = 1
+    let random = 0.0f32
+    for i in 0..COMPARED * 2 {
+        a = a.wrapping_mul(1664525).wrapping_add(1013904223)
+        random = (a >> 16).to_f32() / 65536.0 - 0.5
+        sound.push(random * 0.2)
+    }
+    for i in 0..30_000u64 {
+        a = a.wrapping_mul(1664525).wrapping_add(1013904223)
+        random = (a >> 16).to_f32() / 65536.0 - 0.5
+        game.push(random * 0.6)
+    }
+    mix.samples = game.clone()
+    // Played 700 samples later than Windows says.
+    for i in 0..sound.len() { mix.samples[(4000 + 700) * 2 + i] += sound[i] }
+    let e = Echo { }
+    e.hear(5000, COMPARED, sound, mut mix)
+    let .Some(lag) = mix.place_of(e.at, e.sound) else { assert false; return }
+    assert lag == 700
+    mix.take_out(e.at + lag, e.sound)
+    for i in 0..game.len() { assert std.f32.abs(mix.samples[i] - game[i]) < 0.0001 }
+}

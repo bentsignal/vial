@@ -1,0 +1,38 @@
+/// The sounds that answer a press. They play when the press arrives, before anything is saved.
+namespace recorder
+
+/// Copies of the sounds, never freed: Windows plays from this memory.
+@derive(Copy) pub struct Chimes { shutter: u64, drop: u64 }
+
+pub fn Chimes.new() -> Chimes needs { win.Os } { Chimes { shutter: in_memory(SHUTTER), drop: in_memory(DROP) } }
+
+/// Plays the sound of a clip or a screenshot, if it is on.
+pub fn Chimes.play(c: Chimes, s: clip.Settings, screenshot: bool) needs { win.Os, std.Unsafe } {
+    if screenshot { if s.screenshot_sound { play_wav(c.shutter, SHUTTER, s.screenshot_volume) } }
+    else if s.clip_sound { play_wav(c.drop, DROP, s.clip_volume) }
+}
+
+/// Plays `wav` from `memory`, its copy, at `volume` percent.
+priv fn play_wav(memory: u64, wav: [u8], volume: u32) needs { win.Os, std.Unsafe } {
+    // Windows may still be playing from this memory.
+    let _ = win.Api.play_sound(0, 0, 0)
+    if volume == 0 { return }
+    // Ears hear steps of the square as even.
+    let gain = (volume * volume).to_i32()
+    // The samples, 16 bits each, follow a header of 44 bytes.
+    let at: u64 = 44
+    while at + 1 < wav.len() {
+        let raw = wav[at].to_i32() | wav[at + 1].to_i32() << 8
+        let sample = if raw >= 0x8000 { raw - 0x10000 } else { raw }
+        win.wr16(memory, at, (sample * gain / 10_000 & 0xffff).to_u16())
+        at += 2
+    }
+    // SND_ASYNC | SND_NODEFAULT | SND_MEMORY
+    let _ = win.Api.play_sound(memory, 0, 7)
+}
+
+priv fn in_memory(wav: [u8]) -> u64 needs { win.Os } {
+    let p = win.zalloc(wav.len())
+    let _ = win.Api.copy_in(p, wav, wav.len())
+    p
+}

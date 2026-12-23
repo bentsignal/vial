@@ -5,20 +5,16 @@ pub struct SaveError { pub why: str }
 
 pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
-    // Never freed: Windows plays from this memory.
-    let shutter = in_memory(SHUTTER)
-    let drop = in_memory(DROP)
+    // Behind the recording, and level with other programs.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     while !quitting(s) {
         let _ = win.Api.wait(s.wake, 1000)
-        let (work, c) = s.control.with { mut c => (std.mem.take(mut c.requests), c.settings.clone()) }
-        for r in work {
-            let screenshot = match r { .Clip { .. } => false, .Screenshot(_) => true, .Sound(screenshot) => screenshot }
-            let (sound, wav, on, volume) = if screenshot { (shutter, SHUTTER[..], c.screenshot_sound, c.screenshot_volume) } else { (drop, DROP[..], c.clip_sound, c.clip_volume) }
-            let id = match r { .Clip { id, .. } => id, .Screenshot(id) => id, .Sound(_) => { if on { play(sound, wav, volume) }; continue } }
+        for r in s.control.with({ mut c => std.mem.take(mut c.requests) }) {
+            let id = match r { .Clip { id, .. } => id, .Screenshot(id) => id }
             let saved = try {
                 match r {
                     .Clip { seconds, at, .. } => save_clip(s, seconds, at)?
-                    _ => save_screenshot(s)?
+                    .Screenshot(_) => save_screenshot(s)?
                 }
             } catch {
                 SaveError { why } => { s.page.set_text(.Error, why); "" }
@@ -33,28 +29,8 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             // The result goes first: whoever waits looks at the request number.
             s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
             s.page.set(.Request, id)
-            if on && saved.len() > 0 { play(sound, wav, volume) }
         }
     }
-}
-
-/// Plays `wav` from `memory`, its copy, at `volume` percent.
-priv fn play(memory: u64, wav: [u8], volume: u32) needs { win.Os, std.Unsafe } {
-    // Windows may still be playing from this memory.
-    let _ = win.Api.play_sound(0, 0, 0)
-    if volume == 0 { return }
-    // Ears hear steps of the square as even.
-    let gain = (volume * volume).to_i32()
-    // The samples, 16 bits each, follow a header of 44 bytes.
-    let at: u64 = 44
-    while at + 1 < wav.len() {
-        let raw = wav[at].to_i32() | wav[at + 1].to_i32() << 8
-        let sample = if raw >= 0x8000 { raw - 0x10000 } else { raw }
-        win.wr16(memory, at, (sample * gain / 10_000 & 0xffff).to_u16())
-        at += 2
-    }
-    // SND_ASYNC | SND_NODEFAULT | SND_MEMORY
-    let _ = win.Api.play_sound(memory, 0, 7)
 }
 
 /// Where clips go.
@@ -84,20 +60,17 @@ priv fn chunks(t: clip.Track, first: u64) -> Vec<clip.Chunk> {
     out
 }
 
-/// Writes the last `seconds` before `at`. The recording goes on meanwhile: blocks are copied out
-/// of the ring one at a time, and pinned so they stay until they are written.
+/// Writes the last `seconds` before `at`, which `Ring.keep` was told to keep. The recording goes on
+/// meanwhile: blocks are copied out of the ring one at a time.
 priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     // The moment the button was pressed is still being encoded.
     let tries: u32 = 0
-    while tries < 30 && s.ring.with({ mut r => r.newest() }) < at { win.Api.sleep(20); tries += 1 }
-    win.Api.sleep(120)
+    while tries < 40 && !s.ring.with({ mut r => r.reached(at) }) { win.Api.sleep(25); tries += 1 }
 
     let movie = s.ring.with { mut r =>
         let from = at - seconds.to_i64() * clip.SECOND
         let (video, _) = r.video.covering(from)
         let (audio, _) = r.audio.covering(from)
-        r.pin_video = video
-        r.pin_audio = audio
         let m = clip.Movie { from, to: at }
         if r.video.blocks.front() is .Some(b) { m.from = std.num.max(from, b.start) }
         let config = if r.format.hevc { clip.hevc_config(r.format.params) } else { clip.avc_config(r.format.params) }
@@ -110,7 +83,7 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
         SaveError { why } => .Err(why)
         std.sys.IoError { .. } => .Err("Could not write to ${folder(s)}. Is the disk full?")
     }
-    s.ring.with { mut r => r.pin_video = clip.UNPINNED; r.pin_audio = clip.UNPINNED }
+    s.ring.with { mut r => r.written() }
     match move done { .Ok(path) => path, .Err(why) => fail SaveError { why } }
 }
 
@@ -146,6 +119,8 @@ priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str) 
         let there = s.ring.with { mut r => copy_block(if p.stream == 0 { r.video } else { r.audio }, c, mut bytes) }
         if !there { fail SaveError { why: "The recording restarted while the clip was being saved" } }
         std.sys.Fs.write_all(file, bytes)?
+        // The game may need the disk too, and nobody waits for this.
+        if p.stream == 0 { win.Api.sleep(3) }
     }
 }
 
@@ -181,10 +156,4 @@ priv fn save_screenshot(s: Shared) -> str needs { win.Os, std.Unsafe, std.sys.Fs
         win.Api.sleep(10)
     }
     fail SaveError { why: "The screen gave no picture" }
-}
-
-priv fn in_memory(wav: [u8]) -> u64 needs { win.Os } {
-    let p = win.zalloc(wav.len())
-    let _ = win.Api.copy_in(p, wav, wav.len())
-    p
 }
