@@ -20,6 +20,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
                 .Clips => seen = grid(s, mut v)
                 .Clip => if s.open is .Some(o) { opened(s, o, mut v) }
                 .Settings => settings(s, mut v)
+                .Builds => builds(s, mut v)
             }
         }
         if s.menu is .Some(m) { menu(s, m, mut v) }
@@ -180,7 +181,7 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
         let good = r.running && !r.failed
         if s.page != .Clips {
             icon_button(mut v, "back", "Back to all clips", "arrow.left", .Go(.Clips))
-            v.text("title", if s.open is .Some(o) { o.item.source.clone() } else { "Settings" }, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+            v.text("title", if s.open is .Some(o) { o.item.source.clone() } else if s.page == .Builds { "Builds" } else { "Settings" }, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
             if s.open is .Some(o) { v.text("when", facts(o.item, s), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
             v.space()
         }
@@ -205,6 +206,12 @@ priv fn record_button(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn update_button(s: State, mut v: ui.View<Msg>) {
+    if s.page == .Clips && s.tries_builds() {
+        let again = s.made_again()
+        button(mut v, "builds", if again { "New build" } else if s.mine is .Some(m) { build_name(m.pr) } else { "Builds" }, if again { .Primary } else { .Secondary }, .Go(.Builds))
+    }
+    // The page of builds shows how far one is.
+    if s.mine.is_some() || s.page == .Builds { return }
     let .Some(new) = s.release else { return }
     let label = if s.updating { "Updating, ${s.fetched * 100 / std.num.max(new.bytes, 1)}%" } else { "Update to ${new.version}" }
     button(mut v, "update", label, .Primary, .Update)
@@ -551,22 +558,24 @@ priv fn deck_row(mut v: ui.View<Msg>) {
     }
 }
 
-priv fn files_row(c: clip.Settings, mut v: ui.View<Msg>) {
+priv fn files_row(s: State, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
+    let c = s.settings
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
-        v.text("title", if c.folder.len() > 0 { c.folder.clone() } else { "Videos\\Vial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.text("title", if c.folder.len() > 0 { c.folder.clone() } else if s.mine.is_some() { "Videos\\Vial Dev" } else { "Videos\\Vial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         button(mut v, "open", "Open", .Secondary, .OpenFolder)
         button(mut v, "change", "Change", .Secondary, .PickFolder)
     }
 }
 
-priv fn about_row(about: str, mut v: ui.View<Msg>) {
+priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", about, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        button(mut v, "check", "Check for updates", .Secondary, .Check)
+        if s.tries_builds() { button(mut v, "builds", "Pick a build", .Secondary, .Go(.Builds)) }
+        if s.mine.is_none() { button(mut v, "check", "Check for updates", .Secondary, .Check) }
     }
 }
 
@@ -576,7 +585,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
     let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
     v.scroll("settings", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
-        let about = if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
+        let about = if s.mine is .Some(m) { "Vial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
         section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
             for k in 0..c.hotkeys.len() { hotkey_row(s, k, mut v) }
             // The recorder asks Windows for at most 16.
@@ -606,15 +615,62 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             deck_row(mut v)
         }
         section(mut v, "files", "Files", "") { mut v =>
-            files_row(c, mut v)
+            files_row(s, mut v)
             ui.kit.switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart), .Dark)
         }
         section(mut v, "about", "About", "") { mut v =>
-            about_row(about, mut v)
+            about_row(s, about, mut v)
+            if s.mine.is_none() { ui.kit.switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds), .Dark) }
         }
     }
     v.key(.Escape, ui.Mods {}, .Go(.Clips))
 }
+
+/// The released Vial and the builds to try.
+priv fn builds(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
+    v.scroll("builds", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
+        section(mut v, "stable", "Stable", "Your own settings and clips are here. Builds to try never touch them.") { mut v =>
+            if s.stable is .Some(r) {
+                build_row(s, "stable", "Vial ${r.version}", "What everyone has", r, s.mine.is_none(), .Try(.None), mut v)
+            } else { no_row(s.no_builds, mut v) }
+        }
+        section(mut v, "dev", "Builds to try", "Vial starts again as the one you pick, with your hotkeys and Stream Deck buttons. It begins with a copy of your settings and saves clips in a folder of its own.") { mut v =>
+            if s.builds.len() == 0 { no_row(s.no_builds, mut v) }
+            for b in s.builds {
+                let here = if s.mine is .Some(m) { m.pr == b.pr } else { false }
+                let title = if b.pr == 0 { "Everything for the next release" } else { b.title.clone() }
+                build_row(s, "build${b.pr}", title, "${build_name(b.pr)}, ${when(b.made, s)}", b.release, here, .Try(.Some(b.pr)), mut v)
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Clips))
+}
+
+priv fn no_row(why: str, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("none", ui.Box { align: .Center, h: .Fixed(60.0), pad: ROW }) { mut v => v.text("text", why, v.style(text_style(13.5, ui.FACE_REGULAR, t.muted))) }
+}
+
+/// `here` when it is what runs now, or an earlier build of the same is.
+priv fn build_row(s: State, key: str, title: str, note: str, r: Release, here: bool, msg: Msg, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row(key, ui.Box { align: .Center, h: .Fixed(60.0), gap: 12.0, pad: ROW }) { mut v =>
+        v.col("what", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("title", title, v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
+            v.text("note", note, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+        let coming = s.updating && if s.release is .Some(new) { new.version == r.version } else { false }
+        if coming { v.text("coming", "${s.fetched * 100 / std.num.max(r.bytes, 1)}%", v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) }
+        else if here && !newer(r.version, s.version) { v.text("here", "Running", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
+        else { button(mut v, "try", if here { "Update" } else { "Switch" }, if here { .Primary } else { .Secondary }, msg) }
+    }
+}
+
+/// `#12`, as GitHub calls the pull request.
+priv fn build_name(pr: u64) -> str { if pr == 0 { "main" } else { "#${pr}" } }
 
 // ---- Words ------------------------------------------------------------------------------------
 

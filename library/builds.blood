@@ -1,0 +1,58 @@
+/// The builds one can change to from the settings: the released Vial, one for each pull request that
+/// is open, and one of `main`. `tools/dev.sh` publishes the last two and the list of them, all in one
+/// prerelease called `dev`, which copies that look for updates never see.
+namespace library
+
+pub struct Build {
+    /// The pull request it was made from, or 0 for `main`.
+    pub pr: u64
+    pub title: str
+    /// Nanoseconds since 1970.
+    pub made: i64
+    pub release: Release
+}
+
+@derive(std.Json) struct Listing { builds: Vec<Listed> = [] }
+@derive(std.Json) struct Listed { pr: u64 = 0, title: str = "", version: str = "", file: str = "", sha256: str = "", size: u64 = 0, made: i64 = 0 }
+
+/// The builds in a list, newest first. Leaves out what cannot be installed.
+pub fn builds_in(text: str) -> Vec<Build> fails { std.json.Bad } {
+    let out: Vec<Build> = []
+    for b in std.json.decode<Listing>(text)?.builds {
+        if !safe_name(b.file) || b.sha256.len() != 64 || b.size == 0 { continue }
+        let release = Release { version: b.version.clone(), file: b.file.clone(), sha256: std.text.ascii_lower_str(b.sha256), bytes: b.size, tag: "dev" }
+        let one = Build { pr: b.pr, title: b.title.clone(), made: b.made * 1_000_000_000, release }
+        let older = [o.clone() for o in out if !newer(o.release.version, b.version)]
+        out = [o.clone() for o in out if newer(o.release.version, b.version)]
+        out.push(move one)
+        for o in older { out.push(o.clone()) }
+    }
+    out
+}
+
+/// The newest release and the dev builds.
+pub fn list_builds() -> (Option<Release>, Vec<Build>) needs { win.Os } fails { win.Error } {
+    let stable = download_text(FEED)?
+    let dev = download_text("/download/dev/dev.json")?
+    try { (newest(stable, "0")?, builds_in(dev)?) } catch { std.json.Bad { .. } => fail win.Error { what: "read the list of builds", hr: 0 } }
+}
+
+/// What `dev.json` beside the program says this copy is.
+@derive(std.Json, Eq) pub struct Mine { pub pr: u64 = 0, pub title: str = "" }
+
+/// Which dev build this is, if it is one.
+pub fn my_build() -> Option<Mine> needs { win.Os, std.sys.Fs } {
+    if !win.is_dev() { return .None }
+    let text = try { std.sys.Fs.read_text("${win.folder_of(win.program_path())}\\${win.DEV_FILE}")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "{}" }
+    .Some(try { std.json.decode<Mine>(text)? } catch { std.json.Bad { .. } => Mine {} })
+}
+
+test "builds are listed newest first, without broken ones" {
+    let sha = "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef"
+    let one = "{\"pr\":3,\"title\":\"Three\",\"version\":\"0.0.9\",\"file\":\"Vial-0.0.9-full.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":60}"
+    let two = "{\"pr\":0,\"title\":\"main\",\"version\":\"0.0.10\",\"file\":\"Vial-0.0.10-full.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":70}"
+    let bad = "{\"pr\":4,\"title\":\"Bad\",\"version\":\"0.0.11\",\"file\":\"..\\\\evil.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":70}"
+    let all = builds_in("{\"last\":11,\"builds\":[${one},${bad},${two}]}")?
+    assert all.len() == 2 && all[0].pr == 0 && all[1].title == "Three"
+    assert all[1].made == 60_000_000_000 && all[1].release.tag == "dev"
+}

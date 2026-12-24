@@ -9,6 +9,8 @@ pub enum Job {
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
+    /// See which builds one can change to.
+    Builds
 }
 
 pub enum Done {
@@ -18,6 +20,8 @@ pub enum Done {
     Trimmed { path: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
+    Builds { stable: Option<Release>, found: Vec<Build> }
+    NoBuilds { why: str }
     Failed { why: str }
 }
 
@@ -125,6 +129,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }
+        .Builds => try { let (stable, found) = list_builds()?; Done.Builds { stable, found } } catch { win.Error { what, .. } => .NoBuilds("Could not ${what}") }
         .Fetch(release) => try {
             Done.Fetched(fetch(release, { n => note(d, n) })?)
         } catch {

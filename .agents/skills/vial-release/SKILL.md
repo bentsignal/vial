@@ -6,11 +6,12 @@ description: Release Vial to everyone who has it installed. Use when the owner a
 # Releasing Vial
 
 There is one track: every installed copy offers the newest GitHub release as an update. The owner asks for
-each release; shipped changes wait on `main` until then.
+each release; shipped changes wait on `main` until then. Builds for the owner to try are not releases: those are
+`bash tools/dev.sh`, as [vial-change](../vial-change/SKILL.md) says.
 
 1. Be in the main checkout, on `main`, up to date with `origin/main`, with nothing uncommitted. If there are
    changes that are not yours, ask whose they are; do not commit or stash them.
-2. See what goes out: `git log --oneline $(git describe --tags --abbrev=0)..HEAD`. If recording, saving or
+2. See what goes out: `git log --oneline $(git describe --tags --abbrev=0 --match 'v*')..HEAD`. If recording, saving or
    sound changed, run `python tools/smooth.py` on a fresh build.
 3. `bash tools/release.sh`. It tests, builds, signs, packs with Velopack, tags the next `v0.1.N`, pushes and
    publishes. It takes a minute or two and ends with the release's address.

@@ -28,6 +28,8 @@ pub struct Settings {
     /// Up to 0.1.2, one switch for both sounds. `read` carries it over.
     pub chime: bool = true
     pub autostart: bool = true
+    /// Offer builds that are not released yet.
+    pub builds: bool = false
     /// Ask games that can tell when the player kills, helps or dies, and mark it in clips.
     pub marks: bool = true
     /// Show the clips when a game is closed that some were saved from.
