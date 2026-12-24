@@ -39,7 +39,7 @@ pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
     out
 }
 
-priv fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } }
+pub fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } }
 
 /// Enough for the marks of a long recording.
 priv const MOST_NOTES: u64 = 16_384

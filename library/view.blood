@@ -208,7 +208,7 @@ priv fn record_button(s: State, mut v: ui.View<Msg>) {
 priv fn update_button(s: State, mut v: ui.View<Msg>) {
     if s.page == .Clips && s.tries_builds() {
         let again = s.made_again()
-        button(mut v, "builds", if again { "New build" } else if s.mine is .Some(m) { build_name(m.pr) } else { "Builds" }, if again { .Primary } else { .Secondary }, .Go(.Builds))
+        button(mut v, "builds", if again { "New build" } else if s.mine is .Some(m) { "Build ${build_name(m.pr)}" } else { "Builds" }, if again { .Primary } else { .Secondary }, .Go(.Builds))
     }
     // The page of builds shows how far one is.
     if s.mine.is_some() || s.page == .Builds { return }

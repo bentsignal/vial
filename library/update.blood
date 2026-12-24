@@ -106,6 +106,8 @@ pub fn fetch(r: Release, progress: |u64| -> bool) -> str needs { win.Os, std.Uns
         if all.len() > r.bytes || !progress(all.len()) { break }
     }
     if all.len() != r.bytes || hex(std.crypto.sha256(all.view_of())) != r.sha256 { fail win.Error { what: "download the update whole", hr: 0 } }
+    // Only the newest package stays; changing between builds would gather them.
+    for e in entries(dir) { if e.name.ends_with(".nupkg") { let _ = try { std.sys.Fs.remove("${dir}\\${e.name}")?; true } catch { std.sys.IoError { .. } => false } } }
     std.sys.Fs.write(path, all)?
     path
 }
