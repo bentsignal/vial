@@ -72,6 +72,9 @@ priv fn window(d: Desk, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, 
             s.host = r.window_handle(ui.app.MAIN)
             let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
             win.set_window_icon(hwnd)
+            win.set_title_colour(hwnd, TOP_INK)
+            load_pictures(s.host)
+            s.dirty = true
             s.window = hwnd
             watch_mouse(hwnd)
             if raise { win.raise(hwnd) }

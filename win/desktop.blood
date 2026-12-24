@@ -179,6 +179,12 @@ pub fn window_titled(class: str, title: str) -> u64 needs { Os } {
     }
 }
 
+/// Colours a window's title bar, `0xrrggbb`. Windows 10 cannot, and leaves it as it is.
+pub fn set_title_colour(hwnd: u64, colour: u32) needs { Os } {
+    let bgr = (colour & 0xff) << 16 | colour & 0xff00 | colour >> 16
+    let _ = Api.window_attribute(hwnd, 35, mut bgr, 4)
+}
+
 /// Gives a window the program's own icon, for its title bar and the taskbar.
 pub fn set_window_icon(hwnd: u64) needs { Os } {
     let icon = Api.load_icon(Api.module_handle(0), 1)
