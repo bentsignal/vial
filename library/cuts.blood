@@ -1,4 +1,4 @@
-/// Where clips are cut, kept in `%APPDATA%\Vial\cuts.json` so that work on a clip is still there
+/// Where clips are cut, kept in `cuts.json` beside the settings so that work on a clip is still there
 /// after leaving it or closing the window.
 namespace library
 
@@ -8,7 +8,7 @@ pub struct Cut { pub path: str, pub from: f64, pub to: f64 }
 
 @derive(std.Json) priv struct Cuts { cuts: Vec<Cut> = [] }
 
-priv fn cuts_path() -> str needs { win.Os, std.Unsafe } { "${win.known_folder(win.FOLDER_ROAMING)}\\Vial\\cuts.json" }
+priv fn cuts_path() -> str needs { win.Os, std.Unsafe } { "${win.folder_of(win.settings_path())}\\cuts.json" }
 
 pub fn load_cuts() -> Vec<Cut> needs { win.Os, std.Unsafe, std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(cuts_path())? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "{}" }
@@ -21,7 +21,7 @@ pub fn save_cuts(all: Vec<Cut>) needs { win.Os, std.Unsafe, std.sys.Fs } {
     bytes.push_str(std.json.encode(Cuts { cuts: all.clone() }))
     // Whole or not at all, so a crash cannot lose every cut.
     let _ = try {
-        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.make_dir_all(win.folder_of(path))?
         std.sys.Fs.write("${path}.part", bytes)?
         std.sys.Fs.rename("${path}.part", path)?
         true

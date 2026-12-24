@@ -3,6 +3,10 @@
 A clip recorder for Windows in [Blood](https://blood-lang.org). It exists to be light and to just work:
 no Electron, no bloat, no modes, next to no processor, memory or disk while it runs.
 
+The owner comes with ideas and tries what comes of them on another computer; this one is only for agents. So every
+idea becomes a branch, a pull request, and a build of it that the owner picks inside Vial. Do all of that without
+being asked, and never tell them to run a file from here.
+
 - Making a change: [.agents/skills/vial-change](.agents/skills/vial-change/SKILL.md)
 - Releasing: [.agents/skills/vial-release](.agents/skills/vial-release/SKILL.md). Only when the owner asks.
 
@@ -60,8 +64,21 @@ next start if Vial was killed. Unlike a clip's, its `moov` is last.
   without the words.
 - Built with Blood 0.0.19. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
 
+## Builds to try
+
+In Vial, "Offer builds that are not released yet" (Settings, About) shows the page Builds: the released Vial, one
+build for each open pull request under its title, and `main`. Picking one swaps it in with Velopack, older or newer,
+so hotkeys and the Stream Deck go on working. `bash tools/dev.sh` publishes the branch that is checked out: the
+files are in one GitHub prerelease, `dev`, with the list `dev.json`, which keeps a copy that looks for updates from
+seeing them.
+
+A dev build has `dev.json` beside its programs, and because of it keeps settings in `%APPDATA%\Vial Dev` and clips in
+`Videos\Vial Dev` (`win/identity.blood`). **It must never write to the released Vial's.** It starts with a copy of
+its settings.
+
 ## Trying it out
 
-One recorder runs per user, and every copy, also from another worktree, shares `%APPDATA%\Vial`. Quit the
-running one first (`out/Vial.exe quit`), put a `folder` of your own in `settings.json`, and afterwards put
-the settings back as they were. With `"autostart": true` a test copy starts with Windows.
+Put a file `dev.json` with `{}` in `out`, and what you build there is a dev build, with settings and clips apart
+from an installed Vial's. One recorder runs per user, also from another worktree, so quit the running one first
+(`out/Vial.exe quit`). Dev copies share `%APPDATA%\Vial Dev`: put a `folder` of your own in its `settings.json`, and
+afterwards leave it as it was. With `"autostart": true` a test copy starts with Windows.

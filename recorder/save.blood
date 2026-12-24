@@ -33,7 +33,7 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
 /// Where clips go.
 pub fn folder(s: Shared) -> str needs { win.Os, std.Unsafe } {
     let chosen = s.control.with { mut c => c.settings.folder.clone() }
-    if chosen.len() > 0 { chosen } else { "${win.known_folder(win.FOLDER_VIDEOS)}\\Vial" }
+    if chosen.len() > 0 { chosen } else { win.clips_folder() }
 }
 
 /// A new file's path: `folder\Game\Game 2026-12-22 21.03.11.mp4`.

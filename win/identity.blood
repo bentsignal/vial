@@ -1,0 +1,53 @@
+/// Where this copy of Vial keeps things. A build that is only being tried out, from a pull request or
+/// `main`, is installed in place of the released Vial and works with the same hotkeys and Stream Deck
+/// buttons. It has `dev.json` beside it, and settings and clips of its own, so that whatever it does
+/// with them, the released Vial finds its own as it left them.
+namespace win
+
+/// Beside the programs of a dev build. Says which one it is.
+pub const DEV_FILE: str = "dev.json"
+
+/// `C:\a\b.exe` to `C:\a`.
+pub fn folder_of(path: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' { end = i } }
+    path[0..end].clone()
+}
+
+/// Whether this is a dev build.
+pub fn is_dev() -> bool needs { Os } {
+    // INVALID_FILE_ATTRIBUTES
+    Api.file_attributes(wide("${folder_of(program_path())}\\${DEV_FILE}").view_of()) != 0xffff_ffff
+}
+
+priv fn settings_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_ROAMING)}\\${if dev { "Vial Dev" } else { "Vial" }}\\settings.json" }
+
+pub fn settings_path() -> str needs { Os, std.Unsafe } { settings_of(is_dev()) }
+
+/// The settings. A dev build starts with those of the released Vial.
+pub fn load_settings() -> clip.Settings needs { Os, std.Unsafe, std.sys.Fs } {
+    let dev = is_dev()
+    if text_of(settings_of(dev)) is .Some(text) { return clip.Settings.read(text) }
+    if !dev { return clip.Settings.read("{}") }
+    let s = clip.Settings.read(text_of(settings_of(false)) ?? "{}")
+    // Beside the clips folder the user picked, and not in it.
+    if s.folder.len() > 0 { s.folder = "${s.folder} Dev" }
+    move s
+}
+
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+}
+
+/// Before the released Vial gives way to a dev build: that starts with the settings as they are now,
+/// not as they were the last time. Its clips stay.
+pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(settings_of(true))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Where clips go when the user picked no folder.
+pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}" }
+
+test "a program's folder" {
+    assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
+}

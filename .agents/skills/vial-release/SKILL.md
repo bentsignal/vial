@@ -6,11 +6,12 @@ description: Release Vial to everyone who has it installed. Use when the owner a
 # Releasing Vial
 
 There is one track: every installed copy offers the newest GitHub release as an update. The owner asks for
-each release; shipped changes wait on `main` until then.
+each release; shipped changes wait on `main` until then. Builds for the owner to try are not releases: those are
+`bash tools/dev.sh`, as [vial-change](../vial-change/SKILL.md) says.
 
 1. Be in the main checkout, on `main`, up to date with `origin/main`, with nothing uncommitted. If there are
    changes that are not yours, ask whose they are; do not commit or stash them.
-2. See what goes out: `git log --oneline $(git describe --tags --abbrev=0)..HEAD`. If recording, saving or
+2. See what goes out: `git log --oneline $(git describe --tags --abbrev=0 --match 'v*')..HEAD`. If recording, saving or
    sound changed, run `python tools/smooth.py` on a fresh build.
 3. `bash tools/release.sh`. It tests, builds, signs, packs with Velopack, tags the next `v0.1.N`, pushes and
    publishes. It takes a minute or two and ends with the release's address.
@@ -24,4 +25,9 @@ each release; shipped changes wait on `main` until then.
    one. GitHub takes up to half a minute to call it the latest. Skip this if Vial is installed for real on
    this computer.
 5. Clean up: `%LOCALAPPDATA%\Vial\Update.exe --silent uninstall`, and the settings the test made.
-6. Tell the owner the version and what is new in it, in their words.
+6. Tell the owner the version number, so that they can see they have it (Settings, About), and what is new in it,
+   in their words. No installer and no link to one: their Vial offers the update.
+
+Every release has the same three files: `Vial-Setup.exe`, for people who get Vial for the first time,
+`Vial-0.1.N-full.nupkg` and `releases.win.json`, for those who have it. The site links to the installer by that
+name, so it is never called anything else, and there is never one of a dev build.

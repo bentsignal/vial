@@ -26,7 +26,9 @@ recorder = lambda: user.FindWindowExW(None, None, "VialRecorder", None)
 if recorder():
     sys.exit("Vial is already running. Quit it first.")
 work = tempfile.mkdtemp(prefix="vial-smooth-")
-settings = os.path.join(os.environ["APPDATA"], "Vial", "settings.json")
+# As win/identity.blood has it.
+name = "Vial Dev" if os.path.exists("out/dev.json") else "Vial"
+settings = os.path.join(os.environ["APPDATA"], name, "settings.json")
 before = open(settings, "rb").read() if os.path.exists(settings) else None
 os.makedirs(os.path.dirname(settings), exist_ok=True)
 json.dump({"seconds": 120, "autostart": False, "hotkeys": [], "folder": work}, open(settings, "w"))
