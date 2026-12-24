@@ -9,7 +9,10 @@ Read `AGENTS.md` first.
 
 The owner brings ideas and tries results. Everything between is yours, without being asked: a branch, a pull
 request, and a build of it that they pick by name in the Vial on **their own computer**. This computer is only
-for agents. Never hand over a path, an `.exe` or a command to run.
+for agents. Never hand over a path, an `.exe`, an installer or a link to one, or a command to run: they have
+Vial, and everything reaches them inside it. Something to try is a name under **Builds**; something released is a
+version number, which their Vial offers as an update. If neither works for a change, fix that; do not make
+another way in.
 
 ## Starting
 
@@ -33,7 +36,7 @@ not shipped yet branches from that one, and its pull request says so with its ba
    in a few plain words, about 40 letters at most. "Dark glass and blood", not "Refactor skin.blood".
 2. `bash tools/dev.sh`. It tests, builds, signs and publishes this branch as a build to try, in about two
    minutes. It takes the place of the branch's build before, and nobody else is offered it.
-3. Tell the owner, in a few lines: the name to pick under **Builds**, what to try, and anything that is not
+3. Tell the owner, in a few lines: "Pick **<the title>** under Builds", what to try, and anything that is not
    finished. Not what you did.
 
 Feedback goes on the same branch and pull request: change it, push, `bash tools/dev.sh` again. Vial then shows

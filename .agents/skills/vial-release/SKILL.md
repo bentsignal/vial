@@ -25,4 +25,9 @@ each release; shipped changes wait on `main` until then. Builds for the owner to
    one. GitHub takes up to half a minute to call it the latest. Skip this if Vial is installed for real on
    this computer.
 5. Clean up: `%LOCALAPPDATA%\Vial\Update.exe --silent uninstall`, and the settings the test made.
-6. Tell the owner the version and what is new in it, in their words.
+6. Tell the owner the version number, so that they can see they have it (Settings, About), and what is new in it,
+   in their words. No installer and no link to one: their Vial offers the update.
+
+Every release has the same three files: `Vial-Setup.exe`, for people who get Vial for the first time,
+`Vial-0.1.N-full.nupkg` and `releases.win.json`, for those who have it. The site links to the installer by that
+name, so it is never called anything else, and there is never one of a dev build.
