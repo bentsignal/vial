@@ -1,0 +1,340 @@
+/// What things are made of. Panes and buttons are dark glass that catches light on its upper edge.
+/// Whatever is on, chosen or under way is filled with blood.
+/// Nothing here moves by itself, so a window nobody touches is still not drawn again.
+namespace library
+
+/// The picture's number. The window hands out its own from 1, and has 256.
+priv const BLOOD_IMAGE: ui.ImageId = ui.ImageId { raw: 256 }
+
+/// Gives the window the blood it is drawn with. It stays for as long as the window does.
+pub fn load_blood(host: u64) needs { ui.WindowHost } {
+    let i = try { image.decode(BLOOD[..], image.Caps {})? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return }
+    let _ = ui.WindowHost.image(host, BLOOD_IMAGE.raw.to_u64(), i.pixels.view_of(), i.w.to_u64(), i.h.to_u64())
+}
+
+// ---- Colours ----------------------------------------------------------------------------------
+
+/// The behind of the window at its top, which the title bar has too.
+pub const TOP_INK: u32 = 0x1b0b0e
+
+pub fn rgb(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
+
+pub fn look() -> ui.Theme {
+    ui.Theme {
+        bg: rgb(0x0b0708, 1.0), surface: rgb(0x1b1113, 1.0), border: rgb(0x38262a, 1.0)
+        text: rgb(0xf6efec, 1.0), muted: rgb(0xb9a8a4, 1.0), subtle: rgb(0x8f7c79, 1.0), accent: rgb(0xd61f2c, 1.0)
+    }
+}
+
+/// What is dangerous, and what went wrong.
+pub fn warning() -> ui.Color { rgb(0xff8078, 1.0) }
+
+// ---- Light ------------------------------------------------------------------------------------
+
+/// How far the light of blood reaches. Further out, its steps would be seen.
+priv const REACH: u64 = 8
+
+/// A little red light around what is drawn next to it: call it first in a stack that is `w` by `h`.
+pub fn halo(mut v: ui.View<Msg>, w: f32, h: f32, radius: f32) {
+    for i in 0..REACH {
+        // Thin at its edge and thicker inwards, as light falls off.
+        let out = (REACH - i).to_f32()
+        let near = (i + 1).to_f32() / REACH.to_f32()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0 - out, 0.0 - out, w + out * 2.0, h + out * 2.0), radius: radius + out, fill: red_light().with_alpha(near * near * 0.075) })
+    }
+}
+
+priv fn red_light() -> ui.Color { rgb(0xe8202e, 1.0) }
+
+// ---- Glass ------------------------------------------------------------------------------------
+
+/// Dark glass: brighter where light falls on its upper edge.
+pub fn glass(radius: f32) -> ui.Style {
+    ui.Style {
+        radius, bg: .Some(rgb(0x180e10, 1.0)), border_w: 1.0, border: .Some(rgb(0xffb8b0, 0.15))
+        glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 10.0, glow: 0.010, sheen: 0.4, corner: 0.35, wash: 0.014 })
+    }
+}
+
+/// The same, for what can be pressed.
+priv fn key_glass(radius: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(rgb(0x271619, 1.0)), hover_bg: .Some(rgb(0x45212a, 1.0)), pressed_bg: .Some(rgb(0x190d0f, 1.0)), border: .Some(rgb(0xffc4bc, 0.22)), hover_border: .Some(rgb(0xffb8b0, 0.5))
+        glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.018, sheen: 0.4, corner: 0.35, wash: 0.045 })
+        ..glass(radius)
+    }
+}
+
+/// Clear glass, over something.
+priv fn clear_glass(radius: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(ui.Color.clear()), border: .Some(rgb(0xffb4a8, 0.46))
+        glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 6.0, glow: 0.05, sheen: 0.4, corner: 0.35, wash: 0.05 })
+        ..glass(radius)
+    }
+}
+
+/// The glass over a clip's picture.
+pub fn slide(radius: f32, chosen: bool, under: bool) -> ui.Style {
+    ui.Style {
+        border: .Some(if chosen { rgb(0xff3a40, 1.0) } else if under { rgb(0xff8a82, 0.8) } else { rgb(0xffd0c8, 0.17) })
+        glass_rim: .Some(ui.GlassRim { width: if chosen { 2.0 } else { 1.0 }, glow_spread: 12.0, glow: if chosen { 0.20 } else if under { 0.05 } else { 0.0 }, sheen: 0.4, corner: 0.35, wash: 0.0 })
+        ..clear_glass(radius)
+    }
+}
+
+/// The shadow of what is drawn next to it. Call it first in a stack.
+pub fn shade(mut v: ui.View<Msg>, radius: f32) { v.rect("shade", ui.Box { h: .Fill, style: v.style(ui.Style { radius, bg: .Some(rgb(0x000000, 1.0)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.75 }) }) }
+
+/// Cut into the glass, for what slides or is chosen in it.
+pub fn groove(radius: f32) -> ui.Style {
+    ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(0x050203, 1.0), to: rgb(0x170e10, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(0x36242a, 1.0)) }
+}
+
+/// What lies over the page: menus, questions and notices.
+pub fn sheet(radius: f32) -> ui.Style {
+    ui.Style {
+        overlay: true, blocks_input: true, radius, bg: .Some(rgb(0x22161a, 1.0)), border_w: 1.0, border: .Some(rgb(0x523439, 1.0))
+        shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.7
+    }
+}
+
+/// A bead of polished glass, `size` across: what is held on a slider or a switch.
+priv fn bead(mut v: ui.View<Msg>, key: str, size: f32, style: ui.Style) {
+    let around = v.style(ui.Style { corners: .Circle, bg: .Some(rgb(0x8d7a77, 1.0)), shadow_blur: 5.0, shadow_dy: 1.5, shadow_alpha: 0.7, ..style })
+    let face = v.style(ui.Style { corners: .Circle, gradient: .Some(ui.Gradient { from: rgb(0xfffaf7, 1.0), to: rgb(0xb09d99, 1.0), vertical: true, rim_alpha: 0.7 }), border_w: 1.0 })
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: around }) { mut v => v.rect("face", ui.Box { h: .Fill, style: face }) }
+}
+
+// ---- Blood ------------------------------------------------------------------------------------
+
+/// How large one picture of blood is laid. It is twice as fine as that, for sharp displays.
+priv const TILE_W: f32 = 256.0
+priv const TILE_H: f32 = 128.0
+
+/// Blood behind glass, `w` by `h`. `flow` is how far it has run, in points.
+pub fn blood(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32, flow: f32) { blood_in(mut v, key, w, h, ui.CornerRadii { tl: radius, tr: radius, br: radius, bl: radius }, flow) }
+
+priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.CornerRadii, flow: f32) {
+    if w <= 0.0 { return }
+    let radii = Option<ui.CornerRadii>.Some(corners)
+    let within = v.style(ui.Style { radii, clip_children: true, bg: .Some(rgb(0x8c0a18, 1.0)) })
+    let deep = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x4a0410, 0.18), to: rgb(0x2a0006, 0.66), vertical: true }) })
+    let front = v.style(ui.Style { radii, ..clear_glass(corners.tl) })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: within }) { mut v =>
+        v.decorative()
+        let run = flow - (flow / TILE_W).to_u64().to_f32() * TILE_W
+        let n = ((w + run) / TILE_W).to_u64() + 1
+        // Wider than its place and held at the right, so it starts `run` before it.
+        v.col("place", ui.Box { h: .Fill, align: .End }) { mut v =>
+            v.row("tiles", ui.Box { w: .Fixed(w + run), h: .Fixed(TILE_H) }) { mut v => for i in 0..n { v.row_ix(i, ui.Box { w: .Fixed(TILE_W) }) { mut v => v.image("tile", ui.Size { w: TILE_W, h: TILE_H }, BLOOD_IMAGE) } } }
+        }
+        v.rect("deep", ui.Box { h: .Fill, style: deep })
+        v.rect("front", ui.Box { h: .Fill, style: front })
+    }
+}
+
+// ---- What can be pressed ----------------------------------------------------------------------
+
+/// `Blood` is for what matters most or is on; `Danger` for what deletes.
+@derive(Copy, Eq) pub enum Kind { Glass, Blood, Danger }
+
+pub const BUTTON_H: f32 = 32.0
+priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
+
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) {
+    let w = v.measure_text(label, button_font()) + 28.0
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
+        if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
+        let hit = v.style(ui.Style {
+            font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
+            ..if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
+        })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+    }
+}
+
+/// What the pointer does to blood.
+priv fn over_blood(radius: f32) -> ui.Style { ui.Style { radius, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xff8078, 0.09)), pressed_bg: .Some(rgb(0x20000a, 0.35)) } }
+
+/// The button that records: with a red bead, or full of blood while it does.
+pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) {
+    if on { button(mut v, "record", label, .Blood, msg); return }
+    let w = v.measure_text(label, button_font()) + 46.0
+    v.stack("record", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.stack("bead", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) }) { mut v =>
+                v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, gradient: .Some(ui.Gradient { from: rgb(0xff7068, 1.0), to: rgb(0xa80c1a, 1.0), vertical: true }) }) })
+            }
+            v.text("label", label, v.style(ui.Style { font: button_font(), color: .Some(look().text) }))
+        }
+    }
+}
+
+/// A square button with a picture on it, which `face` draws.
+pub fn face_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg, face: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); face(mut v) }
+    }
+}
+
+priv const CHIP_H: f32 = 26.0
+
+/// Choices side by side in a groove. The one at `pick` is full of blood.
+pub fn chips(mut v: ui.View<Msg>, labels: [str], pick: u64, choose: |u64| -> Msg) {
+    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+    let track = v.style(ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) })
+    v.row("track", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: track }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == pick
+            let w = v.measure_text(labels[i], font) + 20.0
+            v.stack(labels[i], ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
+                if on { halo(mut v, w, CHIP_H, 7.0); blood(mut v, "blood", w, CHIP_H, 7.0, i.to_f32() * 47.0) }
+                let hit = v.style(ui.Style {
+                    font, color: .Some(if on { rgb(0xffffff, 1.0) } else { look().muted }), hover_color: .Some(rgb(0xffffff, 1.0))
+                    ..if on { over_blood(7.0) } else { ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x3a2529, 1.0)) } }
+                })
+                v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
+            }
+        }
+    }
+}
+
+priv const SWITCH_W: f32 = 44.0
+priv const SWITCH_H: f32 = 22.0
+
+/// A line with a switch at its end, which fills with blood when it is on.
+pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) {
+    // The blood and the bead keep step.
+    let step = ui.Transition.Curve(ui.motion.SNAP.enter)
+    v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(look().text), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 16.0, top: 12.0, right: SWITCH_W + 32.0, bottom: 12.0 } })
+        v.button_box("action", label, .Fill, .Fill, hit, msg)
+        v.describe_switch(on)
+        v.row("overlay", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.space()
+            v.stack("track", ui.Box { w: .Fixed(SWITCH_W), h: .Fixed(SWITCH_H), style: v.style(groove(SWITCH_H / 2.0)) }) { mut v =>
+                v.stack("on", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.0 }, transition: step }) }) { mut v =>
+                    halo(mut v, SWITCH_W, SWITCH_H, SWITCH_H / 2.0)
+                    blood(mut v, "blood", SWITCH_W, SWITCH_H, SWITCH_H / 2.0, 30.0)
+                }
+                let at = if on { SWITCH_W - 20.0 } else { 2.0 }
+                v.col("rail", ui.Box { h: .Fill, pad: ui.Insets { left: at, top: 2.0, right: SWITCH_W - 18.0 - at, bottom: 2.0 } }) { mut v => bead(mut v, "bead", 18.0, ui.Style { transition: step }) }
+            }
+        }
+    }
+}
+
+/// A volume, from 0 to 100 in steps of 5.
+pub fn volume_bar(mut v: ui.View<Msg>, key: str, now: u32, w: f32, on: bool, change: |u32| -> Msg) {
+    let spec = ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 5.0, width: w, disabled: !on }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0), style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.4 } }) }) { mut v =>
+        let at = now.to_f32() / 100.0 * (w - 16.0)
+        v.stack("face", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            v.col("track", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                v.stack("groove", ui.Box { h: .Fixed(8.0), style: v.style(groove(4.0)) }) { mut v =>
+                    if now > 0 { blood(mut v, "blood", at + 8.0, 8.0, 4.0, 90.0) }
+                }
+            }
+            v.row("held", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => bead(mut v, "bead", 16.0, ui.Style {}) }
+        }
+        if on {
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()) })
+            v.button_box("action", "Volume", .Fill, .Fill, hit, change(ui.kit.slider_step_by(now.to_f32(), 1, spec).to_u32()))
+            v.describe_u64(0u8, now.to_u64())
+            v.on_drag({ e =>
+                let next = ui.kit.slider_from_ratio((e.x - e.rect.x - 8.0) / std.num.max(e.rect.w - 16.0, 1.0), spec).to_u32()
+                if e.kind is .Cancel || next == now { .None } else { .Some(change(next)) }
+            })
+            for (k, by) in [(ui.KeyIn.Left, -1i64), (ui.KeyIn.Down, -1), (ui.KeyIn.Right, 1), (ui.KeyIn.Up, 1)] { v.on_key(k, ui.Mods {}, change(ui.kit.slider_step_by(now.to_f32(), by, spec).to_u32())) }
+        }
+    }
+}
+
+/// The keys of a hotkey, as a cap that stands on the pane.
+pub fn keycap(mut v: ui.View<Msg>, label: str, waiting: bool, msg: Msg) {
+    let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+    let w = v.measure_text(label, font) + 24.0
+    v.stack("keys", ui.Box { w: .Fixed(w), h: .Fixed(34.0) }) { mut v =>
+        if waiting { halo(mut v, w, 34.0, 8.0) }
+        // Its side, which is seen below its top.
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 4.0, w, 30.0), radius: 8.0, fill: rgb(0x090506, 1.0), border_w: 1.0, border_color: rgb(0x4a3034, 1.0) })
+        let hit = v.style(ui.Style { font, color: .Some(if waiting { look().muted } else { look().text }), border: .Some(if waiting { red_light() } else { rgb(0xffd8d2, 0.34) }), ..key_glass(8.0) })
+        v.button_box("hit", label, .Fill, .Fixed(30.0), hit, msg)
+    }
+}
+
+// ---- The page ---------------------------------------------------------------------------------
+
+/// How far down the light at the top of the window reaches.
+priv const DUSK: f32 = 340.0
+
+/// Behind everything: near black, with a red light somewhere above.
+pub fn backdrop(mut v: ui.View<Msg>) {
+    v.col("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(look().bg) }) }) { mut v =>
+        v.decorative()
+        v.rect("dusk", ui.Box { h: .Fixed(DUSK), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(TOP_INK, 1.0), to: look().bg, vertical: true }) }) })
+    }
+}
+
+/// The light on the upper edge of a sheet `w` wide. Call it first in it.
+pub fn edge(mut v: ui.View<Msg>, w: f32) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, w - 18.0, 1.0), fill: rgb(0xffd8d2, 0.28) }) }
+
+priv const QUESTION_W: f32 = 420.0
+
+/// Asks something over the page, which waits.
+pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x050102, 0.72)) }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(no)
+        v.decorative()
+        v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(QUESTION_W), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
+                v.describe_dialog()
+                edge(mut v, QUESTION_W)
+                v.key(.Escape, ui.Mods {}, no)
+                v.text("title", title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(look().text) }))
+                body(mut v)
+            }
+        }
+    }
+}
+
+// ---- The bar under a clip ---------------------------------------------------------------------
+// It is a vial on its side: blood up to where the clip is, and a black cap at each end.
+
+pub const TUBE_H: f32 = 40.0
+pub const TUBE_R: f32 = 10.0
+
+/// Glass that blood has been in: the part of a clip that is kept.
+pub fn stained(radius: f32) -> ui.Style {
+    ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(0x4a1a20, 1.0), to: rgb(0x240c10, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(0x6a2c34, 1.0)) }
+}
+
+/// The blood in it, `w` long.
+pub fn tube(mut v: ui.View<Msg>, w: f32, flow: f32) {
+    if w < 1.0 { return }
+    v.stack("tube", ui.Box { w: .Fixed(w), h: .Fill }) { mut v => blood_in(mut v, "blood", w, TUBE_H, ui.CornerRadii { tl: TUBE_R, tr: 2.0, br: 2.0, bl: TUBE_R }, flow) }
+}
+
+/// Where the clip is.
+pub fn needle(mut v: ui.View<Msg>) {
+    v.stack("needle", ui.Box { w: .Fixed(NEEDLE_W), h: .Fill }) { mut v =>
+        v.rect("line", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(rgb(0xfff4f0, 1.0)) }) })
+    }
+}
+
+/// The cap at an end, which trims the clip.
+pub fn grip(mut v: ui.View<Msg>, left: bool) {
+    let r = TUBE_R
+    let radii = if left { ui.CornerRadii { tl: r, tr: 3.0, br: 3.0, bl: r } } else { ui.CornerRadii { tl: 3.0, tr: r, br: r, bl: 3.0 } }
+    let cap = v.style(ui.Style { radii: .Some(radii), bg: .Some(rgb(0x2a2324, 1.0)), hover_bg: .Some(rgb(0x5a4a4a, 1.0)), pressed_bg: .Some(rgb(0x5a4a4a, 1.0)), border: .Some(rgb(0xffece8, 0.62)), ..key_glass(r) })
+    v.stack("grip", ui.Box { w: .Fixed(GRIP_W), h: .Fill, style: cap }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 2.0, 14.0), pin_x: .Center, pin_y: .Center, radius: 1.0, fill: rgb(0xf0dcd8, 0.8) }) }
+}

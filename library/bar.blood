@@ -1,0 +1,32 @@
+/// Where things are on the bar under a clip. A cap stands outside each end of what is kept, so the needle runs
+/// from the inner side of one to the inner side of the other, and touches it there.
+namespace library
+
+pub const GRIP_W: f32 = 14.0
+pub const NEEDLE_W: f32 = 3.0
+
+/// A bar `w` wide, for a clip of `length` seconds.
+@derive(Copy) pub struct Bar { pub w: f32, pub length: f64 }
+
+/// How far the needle can go.
+priv fn Bar.run(b: Bar) -> f32 { std.num.max(b.w - GRIP_W * 2.0 - NEEDLE_W, 1.0) }
+
+/// The left side of the needle at `t`. The right one is `NEEDLE_W` further.
+pub fn Bar.x(b: Bar, t: f64) -> f32 { GRIP_W + ui.clamp01((t / std.num.max(b.length, 0.001)).to_f32()) * b.run() }
+
+/// Which part of the clip, from 0 to 1, has the needle's middle at `x`. Beyond the ends it goes on.
+pub fn Bar.part(b: Bar, x: f32) -> f32 { (x - GRIP_W - NEEDLE_W / 2.0) / b.run() }
+
+test "the needle touches the caps at both ends" {
+    let b = Bar { w: 1056.0, length: 30.0 }
+    assert b.x(0.0) == GRIP_W
+    assert b.x(30.0) + NEEDLE_W == 1056.0 - GRIP_W
+    assert b.x(31.0) == b.x(30.0)
+}
+
+test "a place on the bar is the time that is shown there" {
+    let b = Bar { w: 1056.0, length: 30.0 }
+    for t in [0.0f64, 7.5, 30.0] { assert std.f32.abs(b.part(b.x(t) + NEEDLE_W / 2.0) * 30.0 - t.to_f32()) < 0.001 }
+    assert b.part(0.0) < 0.0
+    assert Bar { w: 0.0, length: 0.0 }.x(0.0) == GRIP_W
+}

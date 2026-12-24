@@ -41,6 +41,8 @@ pub enum Msg {
     /// Shows this kind of marks, or not.
     Show { what: clip.What }
     Nudge { by: f32 }
+    /// A cap of the bar was pressed, and its place is this far from there. Then it is dragged.
+    Hold { by: f32 }
     From { at: f32 }
     To { at: f32 }
     MarkFrom
@@ -91,6 +93,10 @@ pub struct Opened {
     pub lead: f64 = 0.0
     pub playing: bool = false
     pub at: f64 = 0.0
+    /// Where the needle was when it was last drawn.
+    pub drawn: f64 = 0.0
+    /// How far a cap's place is from where it is held.
+    pub held: f32 = 0.0
     pub from: f64 = 0.0
     pub to: f64
     pub broken: bool = false
@@ -281,7 +287,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
-        .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
@@ -510,13 +516,15 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
-    if s.open is .Some(o) { if o.playing { return 4 } }
+    if s.open is .Some(o) { if o.playing { return 0 } }
     if s.pictures { return 15 }
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
 pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
+    if s.open is .Some(o) { if o.playing { win.next_refresh() } }
     s.now = win.now()
     if s.now > s.settle { s.settle_now() }
     s.choose()
@@ -539,8 +547,11 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
     s.fetched = fetched
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
-    s.with_open { mut o => step(mut o) }
+    // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
     s.new_picture()
+    let moved = false
+    s.with_open { mut o => moved = step(mut o) }
+    if moved { s.dirty = true }
 }
 
 /// Lists the microphones, which come and go.
@@ -707,18 +718,26 @@ pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
     }
 }
 
-/// Keeps the open clip's clock, and plays the kept part round and round.
-priv fn step(mut o: Opened) needs { win.Os, std.Unsafe } {
+/// The needle is drawn again when it has moved by one of this many parts of the bar: less than can be seen.
+priv const STEPS: f64 = 6000.0
+
+/// Keeps the open clip's clock, and plays the kept part round and round. True when the needle has moved.
+priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
     if o.player is .Some(p) {
-        if p.broken() { o.broken = true; o.playing = false; return }
-        if !p.ready() { return }
+        if p.broken() { o.broken = true; o.playing = false; return true }
+        if !p.ready() { return false }
         // Media Foundation measures the file itself; trust it over nothing.
         if o.to <= 0.0 { o.to = p.length() - o.lead; o.item.seconds = o.to }
         if o.playing {
-            o.at = std.num.max(p.at() - o.lead, 0.0)
+            let at = std.num.max(p.at() - o.lead, 0.0)
+            // The player's clock steps back a little when the sound starts. The needle waits for it.
+            if at > o.at || o.at - at > 0.3 { o.at = at }
             if o.at >= o.to - 0.01 || p.ended() { o.at = o.from; p.seek(o.from + o.lead); p.play(true) }
         }
     }
+    let moved = std.f64.abs(o.at - o.drawn) * STEPS > o.item.seconds
+    if moved { o.drawn = o.at }
+    moved
 }
 
 /// Shows the player's newest picture.
@@ -728,7 +747,7 @@ priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHos
     let new = false
     s.with_open { mut o =>
         if o.player is .Some(p) {
-            if p.picture(mut px) {
+            if p.picture(mut px, !o.playing) {
                 new = true
                 let w = p.w.to_u64()
                 let h = p.h.to_u64()
@@ -756,6 +775,7 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             .Seek(at) => goto = .Some(at.to_f64() * length)
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
             .Nudge(by) => goto = .Some(o.at + by.to_f64())
+            .Hold(by) => o.held = by
             .From(at) => { o.from = std.num.clamp(at.to_f64() * length, 0.0, o.to - least); goto = .Some(o.from) }
             .To(at) => { o.to = std.num.clamp(at.to_f64() * length, o.from + least, length); goto = .Some(o.to); o.playing = false }
             .MarkFrom => o.from = std.num.clamp(o.at, 0.0, o.to - least)
