@@ -88,6 +88,7 @@ pub shareable extern service Api {
     fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
     fn call_window_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "CallWindowProcW";
     fn window_attribute(hwnd: u64, which: u32, mut value: u32, bytes: u32) -> i32 = "DwmSetWindowAttribute";
+    fn desktop_flush() -> i32 = "DwmFlush";
     fn window_dpi(hwnd: u64) -> u32 = "GetDpiForWindow";
     fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW";
     fn remove_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW";

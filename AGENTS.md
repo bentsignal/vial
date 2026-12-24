@@ -61,7 +61,7 @@ next start if Vial was killed. Unlike a clip's, its `moov` is last.
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.
   Without the second step the program has a console and no icon.
 - Icons: `tools/vial.py` renders `assets/render/*.png` in Blender (`scene`, `cutout`, `lens`, at 1024), then
-  `python tools/icon.py` cuts every icon from them, and `python tools/skin.py` makes the pictures the window uses. Sounds: `python tools/sound.py`, which names its CC0 sources.
+  `python tools/icon.py` cuts every icon from them, and `python tools/skin.py` makes the blood the window is drawn with. Sounds: `python tools/sound.py`, which names its CC0 sources.
 - The site: `bash site/build.sh`, serve `site/public`, look, then `vercel deploy --prod` in `site`. `/?still` draws one moment
   without the words.
 - Built with Blood 0.0.19. It is before 1.0 and changes often; expect to fix things when moving to a newer one.

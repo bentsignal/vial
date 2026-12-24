@@ -165,6 +165,10 @@ pub fn room(dir: str) -> u64 needs { Os } {
     if Api.disk_room(wide(dir).view_of(), mut free, 0, 0) == 0 { 0xffff_ffff_ffff } else { free }
 }
 
+/// Waits until the screen has shown what was drawn. Windows' other waits end only 64 times a second, which is
+/// too seldom for what should move smoothly.
+pub fn next_refresh() needs { Os } { if Api.desktop_flush() < 0 { Api.sleep(5) } }
+
 /// Opens a file, folder or program the way Explorer would.
 pub fn open_path(path: str, args: str) needs { Os } {
     let _ = Api.shell_execute(0, wide("open").view_of(), wide(path).view_of(), wide(args).view_of(), 0, 5)

@@ -168,7 +168,6 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
         }
         // Next to a clip there is little room, and the good news can wait.
         if s.open.is_some() && good { if r.taping.is_some() { record_button(s, mut v) }; update_button(s, mut v); return }
-        emblem(mut v, s.page == .Clips, good)
         let says = if !r.running { "Vial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
         v.text("status", says, v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text })))
         if !r.running { button(mut v, "start", "Start Vial", .Blood, .Start) }
@@ -314,14 +313,14 @@ priv fn mark_icon(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color) {
 /// come last, on top of the game's.
 priv fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
     let t = look()
-    let length = std.num.max(o.item.seconds, 0.001)
+    let bar = Bar { w, length: o.item.seconds }
     v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
         let order: Vec<u64> = []
         for own in [false, true] { for i in 0..o.item.marks.len() { let what = o.item.marks[i].what; if (what == .Own) == own && settings.shows(what) { order.push(i) } } }
         for i in order {
             let m = o.item.marks[i]
             let at = m.at.to_f64() / 10_000_000.0
-            let x = std.num.clamp((at / length).to_f32() * w - EVENT / 2.0, 0.0, w - EVENT)
+            let x = std.num.clamp(bar.x(at) + NEEDLE_W / 2.0 - EVENT / 2.0, 0.0, w - EVENT)
             let label = match m.what { .Kill => "Kill", .Headshot => "Headshot", .Assist => "Assist", .Death => "Death", .Own => "Marker" }
             v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
                 v.spacer("before", .Fixed(x), .Fill)
@@ -357,26 +356,30 @@ priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
 /// The bar under a clip: press anywhere to go there, and drag either end to trim.
 priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
-    let length = std.num.max(o.item.seconds, 0.001)
-    let from = (o.from / length).to_f32() * w
-    let to = (o.to / length).to_f32() * w
-    let at = std.num.clamp((o.at / length).to_f32() * w, 0.0, w)
+    let bar = Bar { w, length: o.item.seconds }
+    // The outer sides of the caps.
+    let from = bar.x(o.from) - GRIP_W
+    let to = bar.x(o.to) + NEEDLE_W + GRIP_W
+    let at = bar.x(o.at)
+    // A cap is held where it was pressed, so pressing one does not move it.
+    let (left, right) = (bar.part(bar.x(o.from) + NEEDLE_W / 2.0), bar.part(bar.x(o.to) + NEEDLE_W / 2.0))
+    let held = o.held
     v.stack("timeline", ui.Box { h: .Fixed(TUBE_H) }) { mut v =>
         v.rect("track", ui.Box { h: .Fill, style: v.style(groove(TUBE_R)) })
-        v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01((e.x - EDGE) / w))) } })
+        v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01(bar.part(e.x - EDGE)))) } })
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
-        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); tube(mut v, std.num.max(std.num.min(at, to) - from, 0.0), (o.at * 14.0).to_f32()) }
-        v.row("head", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(std.num.max(at - 1.5, 0.0)), .Fill); needle(mut v) }
+        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); tube(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), (o.at * 14.0).to_f32()) }
+        v.row("head", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(at), .Fill); needle(mut v) }
         v.row("left", ui.Box { h: .Fill }) { mut v =>
             v.spacer("before", .Fixed(from), .Fill)
             grip(mut v, true)
-            v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.From(ui.clamp01((e.x - EDGE) / w))) } })
+            v.on_drag({ e => match e.kind { .Start => .Some(.Hold(left - bar.part(e.x - EDGE))), .Cancel => .None, _ => .Some(.From(ui.clamp01(bar.part(e.x - EDGE) + held))) } })
         }
         v.row("right", ui.Box { h: .Fill }) { mut v =>
-            v.spacer("before", .Fixed(std.num.max(to - GRIP_W, 0.0)), .Fill)
+            v.spacer("before", .Fixed(to - GRIP_W), .Fill)
             grip(mut v, false)
-            v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.To(ui.clamp01((e.x - EDGE) / w))) } })
+            v.on_drag({ e => match e.kind { .Start => .Some(.Hold(right - bar.part(e.x - EDGE))), .Cancel => .None, _ => .Some(.To(ui.clamp01(bar.part(e.x - EDGE) + held))) } })
         }
     }
 }

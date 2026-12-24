@@ -64,8 +64,19 @@ pub fn Player.open(path: str, w: u32, h: u32) -> Player needs { Os, std.Unsafe, 
     }
 }
 
+/// Where `scratch` says whether a picture is on its way from the graphics card.
+priv const UNDER_WAY: u64 = 32
+
 /// Puts the newest picture in `pixels` as RGBA, `w` by `h`. False when there is no new one.
-pub fn Player.picture(p: Player, mut pixels: Vec<u8>) -> bool needs { Os, std.Unsafe } {
+/// The graphics card takes some milliseconds for one. Unless `wait`, it is fetched on the next call.
+pub fn Player.picture(p: Player, mut pixels: Vec<u8>, wait: bool) -> bool needs { Os, std.Unsafe } {
+    let got = p.fetch(mut pixels, wait)
+    if rd64(p.scratch, UNDER_WAY) != 0 || !p.ask() { return got }
+    wait && p.fetch(mut pixels, true) || got
+}
+
+/// Has the graphics card copy a new picture to where it can be read, if there is one.
+priv fn Player.ask(p: Player) -> bool needs { Os, std.Unsafe } {
     let at: u64 = 0
     // S_FALSE is "nothing new", which is not a failure code.
     if Call.out1(method(p.engine, IMFMediaEngine_OnVideoStreamTick), p.engine, mut at) != 0 { return false }
@@ -76,7 +87,21 @@ pub fn Player.picture(p: Player, mut pixels: Vec<u8>) -> bool needs { Os, std.Un
     if Call.i4(method(p.engine, IMFMediaEngine_TransferVideoFrame), p.engine, p.target, 0, s, 0) < 0 { return false }
     let c = p.gpu.context
     let _ = Call.i2(method(c, ID3D11DeviceContext_CopyResource), c, p.staging, p.target)
-    if Call.i5(method(c, ID3D11DeviceContext_Map), c, p.staging, 0, 1, 0, s + 16) < 0 { return false }
+    // Without this the card may leave it for later.
+    let _ = Call.i0(method(c, ID3D11DeviceContext_Flush), c)
+    wr64(s, UNDER_WAY, 1)
+    true
+}
+
+/// Reads the picture that is under way, if it has arrived.
+priv fn Player.fetch(p: Player, mut pixels: Vec<u8>, wait: bool) -> bool needs { Os, std.Unsafe } {
+    let s = p.scratch
+    if rd64(s, UNDER_WAY) == 0 { return false }
+    let c = p.gpu.context
+    let hr = Call.i5(method(c, ID3D11DeviceContext_Map), c, p.staging, 0, 1, if wait { 0 } else { MAP_DO_NOT_WAIT }, s + 16)
+    if hr == STILL_DRAWING { return false }
+    wr64(s, UNDER_WAY, 0)
+    if hr < 0 { return false }
     let from = rd64(s, 16)
     let pitch = rd32(s, 24).to_u64()
     let row = p.w.to_u64() * 4
@@ -86,6 +111,10 @@ pub fn Player.picture(p: Player, mut pixels: Vec<u8>) -> bool needs { Os, std.Un
     swap_red_blue(mut pixels)
     true
 }
+
+priv const MAP_DO_NOT_WAIT: u64 = 0x100000
+/// `DXGI_ERROR_WAS_STILL_DRAWING`
+priv const STILL_DRAWING: i32 = -2005270518
 
 /// Seconds. `ready` first: before the file is open there is no length.
 pub fn Player.ready(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method(p.engine, IMFMediaEngine_GetReadyState), p.engine) & 0xffff >= 2 }

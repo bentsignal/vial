@@ -3,18 +3,13 @@
 /// Nothing here moves by itself, so a window nobody touches is still not drawn again.
 namespace library
 
-/// The pictures' numbers. The window hands out its own from 1, and has 256.
+/// The picture's number. The window hands out its own from 1, and has 256.
 priv const BLOOD_IMAGE: ui.ImageId = ui.ImageId { raw: 256 }
-priv const VIAL_IMAGE: ui.ImageId = ui.ImageId { raw: 255 }
-priv const LARGE_VIAL_IMAGE: ui.ImageId = ui.ImageId { raw: 254 }
-priv const NAME_IMAGE: ui.ImageId = ui.ImageId { raw: 253 }
 
-/// Gives the window the pictures it is drawn with. They stay for as long as it does.
-pub fn load_pictures(host: u64) needs { ui.WindowHost } {
-    for (id, data) in [(BLOOD_IMAGE, BLOOD[..]), (VIAL_IMAGE, SMALL_VIAL[..]), (LARGE_VIAL_IMAGE, LARGE_VIAL[..]), (NAME_IMAGE, NAME[..])] {
-        let i = try { image.decode(data, image.Caps {})? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => continue }
-        let _ = ui.WindowHost.image(host, id.raw.to_u64(), i.pixels.view_of(), i.w.to_u64(), i.h.to_u64())
-    }
+/// Gives the window the blood it is drawn with. It stays for as long as the window does.
+pub fn load_blood(host: u64) needs { ui.WindowHost } {
+    let i = try { image.decode(BLOOD[..], image.Caps {})? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return }
+    let _ = ui.WindowHost.image(host, BLOOD_IMAGE.raw.to_u64(), i.pixels.view_of(), i.w.to_u64(), i.h.to_u64())
 }
 
 // ---- Colours ----------------------------------------------------------------------------------
@@ -289,24 +284,6 @@ pub fn backdrop(mut v: ui.View<Msg>) {
     }
 }
 
-/// The vial, and the name if `named`. The vial is lit while Vial listens.
-pub fn emblem(mut v: ui.View<Msg>, named: bool, awake: bool) {
-    v.row("emblem", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, gap: 9.0, pad: ui.Insets { left: 2.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
-        v.decorative()
-        v.stack("vial", ui.Box { w: .Fixed(17.0), h: .Fixed(36.0) }) { mut v =>
-            v.image_styled("image", ui.Size { w: 17.0, h: 36.0 }, VIAL_IMAGE, v.style(ui.Style { opacity: if awake { 1.0 } else { 0.35 } }))
-        }
-        if named { v.image("name", ui.Size { w: 51.5, h: 25.5 }, NAME_IMAGE) }
-    }
-}
-
-/// The vial by itself, where there is nothing else to show.
-pub fn large_vial(mut v: ui.View<Msg>) {
-    v.stack("vial", ui.Box { w: .Fixed(95.0), h: .Fixed(200.0) }) { mut v =>
-        v.image("image", ui.Size { w: 95.0, h: 200.0 }, LARGE_VIAL_IMAGE)
-    }
-}
-
 /// The light on the upper edge of a sheet `w` wide. Call it first in it.
 pub fn edge(mut v: ui.View<Msg>, w: f32) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, w - 18.0, 1.0), fill: rgb(0xffd8d2, 0.28) }) }
 
@@ -335,7 +312,6 @@ pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg
 
 pub const TUBE_H: f32 = 40.0
 pub const TUBE_R: f32 = 10.0
-pub const GRIP_W: f32 = 14.0
 
 /// Glass that blood has been in: the part of a clip that is kept.
 pub fn stained(radius: f32) -> ui.Style {
@@ -350,7 +326,7 @@ pub fn tube(mut v: ui.View<Msg>, w: f32, flow: f32) {
 
 /// Where the clip is.
 pub fn needle(mut v: ui.View<Msg>) {
-    v.stack("needle", ui.Box { w: .Fixed(3.0), h: .Fill }) { mut v =>
+    v.stack("needle", ui.Box { w: .Fixed(NEEDLE_W), h: .Fill }) { mut v =>
         v.rect("line", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(rgb(0xfff4f0, 1.0)) }) })
     }
 }
