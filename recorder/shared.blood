@@ -27,6 +27,8 @@ pub struct Control {
     pub heard: i64 = 0
     /// Whether the marks task waits for a game to report.
     pub hearing: bool = false
+    /// Videos saved since the last notification.
+    pub news: Vec<News> = []
 }
 
 pub struct Shared {
@@ -43,13 +45,18 @@ pub struct Shared {
     pub sound_wake: u64
 }
 
-/// Tells everyone who looks that a new file is there.
-pub fn announce(s: Shared, path: str) needs { std.Unsafe } {
+/// Tells everyone who looks that a new file is there, and the user too when it is a video of the desktop.
+pub fn announce(s: Shared, path: str, recording: bool) needs { win.Os, std.Unsafe } {
     // More than one task saves.
-    s.control.with { mut c =>
+    let tell = s.control.with { mut c =>
         s.page.set_text(.File, path)
         s.page.set(.Saved, s.page.get(.Saved) + 1)
+        // A screenshot is seen as it is taken.
+        let tell = c.game == 0 && c.settings.notify && std.text.ascii_lower_str(path).ends_with(".mp4")
+        if tell { c.news.push(News { path: path.clone(), recording }) }
+        tell
     }
+    if tell { let _ = win.ask(win.NEWS, 0, 0) }
 }
 
 pub fn quitting(s: Shared) -> bool { s.control.with { mut c => c.quit } }

@@ -1,0 +1,52 @@
+/// One of Windows' notifications when a clip or recording of the desktop is saved: a click opens it in
+/// Vial. Over a game there are none, since they would be in the way.
+namespace recorder
+
+/// A video that was saved, for a notification.
+pub struct News { pub path: str, pub recording: bool }
+
+/// Gives Windows the name and picture to show with the notifications, and lets it hand clicks to
+/// `hwnd`. The picture is the icon by the clock.
+pub fn ready_toasts(hwnd: u64) needs { win.Os, win.Toasted, std.Unsafe, std.sys.Fs } {
+    let icon = "${win.folder_of(win.settings_path())}\\notification.png"
+    let there = try { std.sys.Fs.exists(icon)? } catch { std.sys.IoError { .. } => false }
+    if !there {
+        let _ = try {
+            std.sys.Fs.make_dir_all(win.folder_of(icon))?
+            std.sys.Fs.write(icon, ICON.to_vec())?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    win.name_toasts(icon)
+    win.hear_toasts(hwnd, win.FROM_TOAST)
+}
+
+/// Shows a notification for each video saved since the last time.
+pub fn tell(s: Shared, mut toaster: win.Toaster) needs { win.Os, std.Unsafe } {
+    let (news, asked) = s.control.with { mut c => (std.mem.take(mut c.news), c.settings.notify_asked) }
+    for n in news {
+        // Until the user has answered one, each offers to be the last.
+        let xml = clip.toast_xml(if n.recording { "Recording saved" } else { "Clip saved" }, "Click to watch it in Vial.", n.path, !asked)
+        let _ = try { toaster.show(xml)?; true } catch { win.Error { .. } => false }
+    }
+}
+
+/// Opens what a notification was about, or turns them off, as what it handed back says.
+pub fn toast_clicked(s: Shared, args: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    match clip.toast_click(args) {
+        .Never => change_settings(s, { mut c => c.notify = false; c.notify_asked = true })
+        .Open(path) => {
+            if !s.control.with({ mut c => c.settings.notify_asked }) { change_settings(s, { mut c => c.notify_asked = true }) }
+            open_library("--open \"${path}\"")
+        }
+        .Nothing => {}
+    }
+}
+
+/// Changes the settings file as the library would, and tells the library to read it again.
+priv fn change_settings(s: Shared, f: |mut clip.Settings| -> ()) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let new = win.load_settings()
+    f(mut new)
+    if win.save_settings(new) { s.page.set(.Changed, s.page.get(.Changed) + 1) }
+    s.control.with { mut c => c.settings.notify = new.notify; c.settings.notify_asked = new.notify_asked }
+}

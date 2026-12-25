@@ -2,6 +2,7 @@
 ///
 ///     Vial.exe                 start recording (or, when it already is, open the library)
 ///     Vial.exe --background    start recording without opening anything
+///     Vial.exe --toast         the same, as Windows starts it for a click on a notification
 ///     Vial.exe clip 30         save the last 30 seconds
 ///     Vial.exe screenshot      take a screenshot
 ///     Vial.exe record          start a recording, or stop it
@@ -11,12 +12,12 @@
 namespace recorder
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.Opened, Proc, std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.Opened, win.Toasted, Proc, std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         let first = if args.len() > 0 { args[0].clone() } else { "" }
         // The installer runs the program around installs and expects it to finish at once.
         if first.starts_with("--veloapp-") {
-            if first == "--veloapp-uninstall" { set_autostart(false); let _ = ask_games(false) }
+            if first == "--veloapp-uninstall" { set_autostart(false); let _ = ask_games(false); win.forget_toasts() }
             if first == "--veloapp-uninstall" || first == "--veloapp-obsolete" { let _ = win.ask(win.ASK_QUIT, 0, 0) }
             return 0
         }
@@ -31,11 +32,13 @@ pub fn main() -> u8 {
         }
         // One recorder per user. The handle stays open until the process ends.
         let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialRecorder").view_of())
+        // Windows starts it to hand back a click on a notification, which it does once it is running.
+        let quiet = first == "--background" || first == win.TOAST_START
         if win.Api.last_error() == 183 {
-            if first != "--background" { open_library("") }
+            if !quiet { open_library("") }
             return 0
         }
-        run(first != "--background")
+        run(!quiet)
     } }
 }
 
@@ -65,7 +68,7 @@ pub fn set_autostart(on: bool) needs { win.Os } {
 }
 
 /// The library window is a separate program, so it costs nothing while it is closed.
-priv fn open_library(args: str) needs { win.Os } {
+pub fn open_library(args: str) needs { win.Os } {
     // The user is at this program; let the window it opens come to the front.
     let _ = win.Api.allow_foreground(0xffff_ffff)
     let me = win.program_path()
@@ -87,7 +90,7 @@ priv fn stay_awake() needs { win.Os, std.Unsafe } {
     win.Api.mem_free(p)
 }
 
-priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsafe, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, win.Toasted, Proc, std.Unsafe, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
     let _ = win.Api.co_initialize(0, 2)
     stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
@@ -154,7 +157,7 @@ priv fn hotkeys(s: Shared, hwnd: u64, all: Vec<clip.Hotkey>) needs { win.Os, std
 }
 
 /// Handles requests and the tray until it is time to quit.
-priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
+priv fn messages(s: Shared, hwnd: u64) needs { win.Os, win.Toasted, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let tray = Tray.new(hwnd)
     tray.show("Vial is starting", .Ready, true)
     let taskbar = win.Api.register_message(win.wide("TaskbarCreated").view_of()).to_u64()
@@ -163,6 +166,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
     let shown = ("", Face.Ready)
     let chimes = Chimes.new()
     let played = Played {}
+    let toaster = win.Toaster {}
+    ready_toasts(hwnd)
     hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() }))
     // Presses are answered at once, however busy the game keeps the processor.
     let _ = win.Api.thread_priority(win.Api.current_thread(), 2)
@@ -177,6 +182,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
             win.ASK_SOUND => sound(s, chimes, sound_of(l))
             win.ASK_RECORD => { ask_record(s, chimes, l); shown = tray.follow(s, shown) }
             win.ASK_MARK => mark(s, chimes)
+            win.NEWS => tell(s, mut toaster)
+            win.FROM_TOAST => toast_clicked(s, win.clicked(l))
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = win.load_settings()

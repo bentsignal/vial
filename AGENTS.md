@@ -27,6 +27,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - Deleting asks first and goes to the recycle bin.
+- What Vial does by itself asks the first time, with one click to stop it, and a no is kept for good: opening
+  after a game (`open_after_asked`) and the notifications (`notify_asked`).
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
 - Look: dark, near-black red. In the window, dark glass, and blood in what is on or matters most. Glow stays small
   and only on those: wide halos band and look cheap. Nothing moves by itself, so an idle window is not redrawn.
@@ -46,6 +48,12 @@ From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to s
 
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
+
+Saving a clip or recording of the desktop, never over a game, shows one of Windows' notifications, and a click
+opens it in the window (`win/toast.blood`, `recorder/news.blood`). Windows hands clicks to a COM object the
+recorder lists, named under `HKCU\Software\Classes\AppUserModelId\Vial`, and starts `Vial.exe --toast` for one
+when Vial is not running. Windows keeps what it first read there, so try changes to that under a new name. To try
+a click from a script, call `INotificationActivationCallback.Activate` on that object with `open <path>` or `never`.
 
 Kills and deaths come from Counter-Strike's Game State Integration: the recorder puts
 `gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1 port 47625

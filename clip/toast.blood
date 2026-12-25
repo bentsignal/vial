@@ -1,0 +1,57 @@
+/// What Windows' notification about a saved video says, in the XML that Windows takes, and what it hands
+/// back when it is clicked.
+namespace clip
+
+/// What a click asks for: to watch the video, or no more notifications.
+@derive(Eq) pub enum Click { Open { path: str }, Never, Nothing }
+
+priv const CLICK_OPEN: str = "open "
+priv const CLICK_NEVER: str = "never"
+
+/// A notification about the video at `path`, saying `title` and `text`. `ask` adds a button to watch and
+/// one to never be told again. It makes no sound: Vial has made its own, and anything else would be in
+/// the clips.
+pub fn toast_xml(title: str, text: str, path: str, ask: bool) -> str {
+    let open = escaped("${CLICK_OPEN}${path}")
+    let out = "<toast launch=\"${open}\" activationType=\"foreground\"><visual><binding template=\"ToastGeneric\">"
+    out = "${out}<text>${escaped(title)}</text><text>${escaped(text)}</text></binding></visual>"
+    if ask {
+        out = "${out}<actions><action content=\"Watch\" arguments=\"${open}\" activationType=\"foreground\"/>"
+        out = "${out}<action content=\"Don't show these again\" arguments=\"${CLICK_NEVER}\" activationType=\"foreground\"/></actions>"
+    }
+    "${out}<audio silent=\"true\"/></toast>"
+}
+
+/// What a click on such a notification handed back.
+pub fn toast_click(args: str) -> Click {
+    if args == CLICK_NEVER { return .Never }
+    if args.starts_with(CLICK_OPEN) && args.len() > CLICK_OPEN.len() { return .Open(args[CLICK_OPEN.len()..args.len()].clone()) }
+    .Nothing
+}
+
+/// `text` where XML can take it.
+priv fn escaped(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let instead = if b == '&' { "&amp;" } else if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else if b == '"' { "&quot;" } else { "" }
+        if instead.len() > 0 { out = "${out}${text[from..i]}${instead}"; from = i + 1 }
+    }
+    "${out}${text[from..text.len()]}"
+}
+
+test "a notification says what was saved, and offers to stop only when asked to" {
+    let first = toast_xml("Clip saved", "Click to watch it in Vial.", "C:\\Videos\\Vial\\Desktop\\a.mp4", true)
+    assert first.contains("<text>Clip saved</text>") && first.contains("arguments=\"never\"") && first.contains("silent=\"true\"")
+    assert first.contains("launch=\"open C:\\Videos\\Vial\\Desktop\\a.mp4\"")
+    let later = toast_xml("Recording saved", "Click to watch it in Vial.", "C:\\a.mp4", false)
+    assert !later.contains("<actions>")
+    assert escaped("Tom & \"Jerry\" <3") == "Tom &amp; &quot;Jerry&quot; &lt;3"
+}
+
+test "a click says what it was for" {
+    assert toast_click("open C:\\Videos\\Vial\\Tom & Jerry\\a.mp4") == .Open("C:\\Videos\\Vial\\Tom & Jerry\\a.mp4")
+    assert toast_click("never") == .Never
+    assert toast_click("") == .Nothing && toast_click("open ") == .Nothing
+}

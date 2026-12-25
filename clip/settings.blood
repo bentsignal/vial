@@ -33,7 +33,14 @@ pub struct Settings {
     /// Ask games that can tell when the player kills, helps or dies, and mark it in clips.
     pub marks: bool = true
     /// Show the clips when a game is closed that some were saved from.
-    pub open_after: bool = false
+    pub open_after: bool = true
+    /// Whether the user chose that: the first time, the clips ask. Up to 0.1.9 it was off unless turned
+    /// on, so `read` turns it on for whoever never chose.
+    pub open_after_asked: bool = false
+    /// A notification when a clip or recording of the desktop is saved, which opens it when clicked.
+    pub notify: bool = true
+    /// Whether the user chose that. Until then each notification offers to be the last.
+    pub notify_asked: bool = false
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100
     /// Which marks the library shows under a clip.
@@ -86,6 +93,7 @@ pub fn Settings.read(text: str) -> Settings {
     s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
     s.player_volume = std.num.min(s.player_volume, 100)
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
+    if !s.open_after_asked { s.open_after = true }
     move s
 }
 
@@ -149,6 +157,18 @@ test "sounds that were off stay off" {
     s.clip_sound = true
     let again = Settings.read(std.json.encode(s))
     assert again.clip_sound && !again.screenshot_sound
+}
+
+test "Vial opens after a game until the user says no, and remembers it" {
+    assert Settings.read("{\"open_after\":false}").open_after
+    let s = Settings.read("{}")
+    assert s.open_after && !s.open_after_asked && s.notify && !s.notify_asked
+    s.open_after = false
+    s.open_after_asked = true
+    s.notify = false
+    s.notify_asked = true
+    let again = Settings.read(std.json.encode(s))
+    assert !again.open_after && again.open_after_asked && !again.notify && again.notify_asked
 }
 
 test "sizes keep the display's shape" {

@@ -88,10 +88,10 @@ priv fn film(s: Shared, from: i64) -> Option<i64> needs { win.Os, std.Unsafe, st
 }
 
 /// Gives a finished recording its place among the clips.
-priv fn file_away(s: Shared, root: str, part: str, source: str, stamp: str) needs { std.Unsafe, std.sys.Fs } fails { std.sys.IoError } {
+priv fn file_away(s: Shared, root: str, part: str, source: str, stamp: str) needs { win.Os, std.Unsafe, std.sys.Fs } fails { std.sys.IoError } {
     let path = path_for(root, source, stamp, ".mp4")?
     std.sys.Fs.rename(part, path)?
-    announce(s, path)
+    announce(s, path, true)
 }
 
 /// A file that was made: what was played, or empty when there is no picture in it, where the

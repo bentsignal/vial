@@ -7,7 +7,7 @@ namespace library
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
+    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter, Notify
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -72,6 +72,10 @@ pub enum Msg {
     Start
     /// Starts a recording, or stops it.
     Record
+    /// Whether Vial should open each time a game was closed that clips were saved in.
+    OpenAfterGames { yes: bool }
+    /// Asks that again another time.
+    Later
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -170,6 +174,10 @@ pub struct State {
     pub today: i64 = 0
     pub notice: str = ""
     pub notice_until: i64 = 0
+    /// Whether Vial asks if it should open after games: it just did for the first time.
+    pub asking: bool = false
+    /// How often the recorder had changed the settings when last looked.
+    pub changed: Option<u64> = .None
     pub version: str = ""
     pub release: Option<Release> = .None
     /// Which dev build this is, if it is one.
@@ -202,6 +210,8 @@ pub struct State {
 const PREVIEW_W: u32 = 1280
 /// The window property that asks for an update.
 pub const UPDATE: str = "VialUpdate"
+/// The one that says the window was brought up because a game was closed.
+pub const RAISED: str = "VialRaised"
 const PREVIEW_H: u32 = 720
 /// How many thumbnails are kept. Windows keeps at most 256 pictures for a window.
 priv const KEPT: u64 = 120
@@ -276,7 +286,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .SelectAll => { s.selected = []; for i in s.items { s.selected.push(i.path.clone()) } }
         .SelectNone => s.selected = []
         .CloseMenu => {}
-        .Open(index) => if index < s.items.len() { s.open_clip(d, index) }
+        .Open(index) => if index < s.items.len() { s.open_item(d, s.items[index].clone()) }
         .Scroll(by) => s.scroll = std.num.clamp(s.scroll + by, 0.0, s.seen.most)
         .Grab(y) => {
             let (from, to) = s.seen.grip(s.scroll)
@@ -324,7 +334,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                     s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
                 }
                 .Marks => s.settings.marks = !s.settings.marks
-                .OpenAfter => s.settings.open_after = !s.settings.open_after
+                .OpenAfter => { s.settings.open_after = !s.settings.open_after; s.settings.open_after_asked = true }
+                .Notify => { s.settings.notify = !s.settings.notify; s.settings.notify_asked = true }
                 .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
@@ -392,6 +403,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Start => win.open_path("${win.folder_of(win.program_path())}\\Vial.exe", "--background")
         .Record => { let _ = win.ask(win.ASK_RECORD, 0, if s.recorder.taping.is_some() { 2 } else { 1 }); s.looked = s.now - clip.SECOND * 2 / 5 }
+        .OpenAfterGames(yes) => {
+            s.asking = false
+            s.settings.open_after = yes
+            s.settings.open_after_asked = true
+            s.save_settings()
+            if !yes { s.say("Vial will not open after games. Settings can change that.") }
+        }
+        .Later => s.asking = false
     }
 }
 
@@ -474,15 +493,7 @@ pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let path = win.settings_path()
-    let done = try {
-        std.sys.Fs.make_dir_all(win.folder_of(path))?
-        let bytes: Vec<u8> = []
-        bytes.push_str(std.json.encode(s.settings))
-        std.sys.Fs.write(path, bytes)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    if done { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
+    if win.save_settings(s.settings) { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
 }
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
@@ -535,6 +546,10 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
         s.look_at_recorder(d)
         // Another copy of this program was started to update, and left the request on this window.
         if win.Api.remove_prop(s.window, win.wide(UPDATE).view_of()) != 0 { s.update_now(d) }
+        // Or because a game was closed, or to show a clip.
+        if win.Api.remove_prop(s.window, win.wide(RAISED).view_of()) != 0 { s.raised() }
+        let wanted = asked_to_open(s.window)
+        if wanted.len() > 0 { s.open_file(d, wanted) }
         // One may be finished while the user waits for it here.
         if s.page == .Builds && !s.updating && s.now - s.listed > 20 * clip.SECOND { s.look_for_builds(d) }
         if s.page == .Settings && s.now - s.listened > 2 * clip.SECOND {
@@ -561,7 +576,7 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
     if found != s.microphones { s.microphones = found; s.dirty = true }
 }
 
-priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let r = Recorder {}
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
@@ -577,6 +592,10 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
         let saved = p.get(.Saved)
+        // The recorder changed the settings: a notification was told to stop.
+        let changed = p.get(.Changed)
+        if s.changed.is_some() && s.changed != .Some(changed) { s.settings = win.load_settings(); s.dirty = true }
+        s.changed = .Some(changed)
         p.close()
         if saved != s.saved { s.saved = saved; s.rescan(d) }
     }
@@ -675,9 +694,19 @@ priv fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os, ui.WindowHost }
     d.want(wanted)
 }
 
-priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+/// The window came up because a game was closed. The first time, it asks whether it should.
+pub fn State.raised(mut s: State) { if !s.settings.open_after_asked { s.asking = true; s.dirty = true } }
+
+/// Shows a clip or screenshot that may not be listed yet.
+pub fn State.open_file(mut s: State, d: Desk, path: str) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    s.selected = []
+    s.menu = .None
+    s.dirty = true
+    if item_of(path) is .Some(item) { s.open_item(d, item) } else { s.close_clip(); s.page = .Clips; s.say("That file is gone") }
+}
+
+priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.close_clip()
-    let item = s.items[index].clone()
     let o = Opened { to: item.seconds, item: item.clone() }
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
     if item.video {

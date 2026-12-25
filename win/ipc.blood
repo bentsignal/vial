@@ -24,6 +24,9 @@ pub const ASK_LAST: u32 = ASK_MARK
 /// The tray icon's own messages, passed on by the window procedure.
 pub const FROM_TRAY: u32 = 0x8010
 pub const FROM_SHELL: u32 = 0x8011
+/// The recorder's own: something was saved to tell the user of, and one of its notifications was clicked.
+pub const NEWS: u32 = 0x8012
+pub const FROM_TOAST: u32 = 0x8013
 
 /// The recorder's window, or 0 when it is not running.
 pub fn recorder_window() -> u64 needs { Os } {
@@ -45,6 +48,8 @@ pub fn ask(message: u32, id: u64, arg: u64) -> bool needs { Os } {
     Recording
     /// Counts what went wrong with recordings; the text says what.
     Trouble
+    /// Counts the times the recorder changed the settings file, for the library to read it again.
+    Changed
 }
 
 pub const STATE_STARTING: u64 = 0
@@ -62,7 +67,7 @@ priv const TEXT_UNITS: u64 = 512
 
 priv fn text_at(t: Text) -> u64 { TEXT_AT + TEXT_UNITS * 2 * match t { .Source => 0, .Error => 1, .File => 2 } }
 priv fn slot_at(s: Slot) -> u64 {
-    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13 }
+    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .Changed => 14 }
 }
 
 /// Makes the page; the recorder does this once.
