@@ -7,7 +7,7 @@ namespace library
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
+    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -169,8 +169,8 @@ pub struct State {
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
-    /// Whether the settings show every choice about quality.
-    pub custom: bool = false
+    /// The formats the graphics card can record in, H.264 first.
+    pub codecs: Vec<clip.Codec> = [.H264]
     /// The volume that `Mute` goes back to.
     pub loud: u32 = 100
     pub cuts: Vec<Cut> = []
@@ -446,17 +446,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Set(change) => {
             match change {
-                .Quality(v) => {
-                    s.custom = v > 2
-                    s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
-                }
+                .Quality(v) => s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom }, s.screen_h)
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => s.settings.open_after = !s.settings.open_after
                 .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
                 .Mbps(v) => s.settings.mbps = v
-                .Hevc(v) => s.settings.hevc = v
+                .Codec(v) => s.settings.set_codec(v)
                 .Sound => s.settings.sound = !s.settings.sound
                 .Microphone => s.settings.microphone = !s.settings.microphone
                 .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }

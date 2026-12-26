@@ -31,8 +31,8 @@ pub fn tape_head(f: Format, sound: [u8], from: i64) -> Vec<u8> {
     o.push_u64_be(from.to_u64())
     o.push_u32_be(f.width)
     o.push_u32_be(f.height)
-    o.push_u32_be(if f.hevc { 1 } else { 0 })
-    let video = if f.hevc { hevc_config(f.params) } else { avc_config(f.params) }
+    o.push_u32_be(f.codec.number())
+    let video = f.codec.config(f.params)
     o.push_u32_be(video.len().to_u32())
     o.push_u32_be(sound.len().to_u32())
     o.push_bytes(video)
@@ -76,7 +76,7 @@ pub fn Tape.open(head: [u8]) -> Option<Tape> {
     let sound = be32(head, at + 36).to_u64()
     if at + 40 + video + sound > head.len() || first.2 + about.2 != at + 40 + video + sound { return .None }
     let data = first.2 + about.2
-    let v = Stream { media: .Video, width: be32(head, at + 20), height: be32(head, at + 24), hevc: be32(head, at + 28) == 1, config: head[at + 40..at + 40 + video].to_vec() }
+    let v = Stream { media: .Video, width: be32(head, at + 20), height: be32(head, at + 24), codec: codec_numbered(be32(head, at + 28)), config: head[at + 40..at + 40 + video].to_vec() }
     let a = Stream { media: .Audio, config: head[at + 40 + video..at + 40 + video + sound].to_vec() }
     .Some(Tape { movie: Movie { from: be64(head, at + 12).to_i64(), streams: [v, a] }, size: data + 16, data })
 }

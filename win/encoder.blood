@@ -20,12 +20,12 @@ pub struct Encoder {
     next: u64 = 0
     /// Frame times are sent relative to this, so they stay small.
     base: i64
-    codec: u64
+    api: u64
     /// When the last keyframe was asked for.
     key_at: i64 = 0
     pub width: u32
     pub height: u32
-    pub hevc: bool
+    pub codec: clip.Codec
 }
 
 /// A picture that waits for the encoder.
@@ -40,29 +40,45 @@ priv fn media_type() -> u64 needs { Os } fails { Error } {
     t
 }
 
-priv fn find_encoder(luid: u64, hevc: bool) -> u64 needs { Os, std.Unsafe } fails { Error } {
+priv fn subtype(codec: clip.Codec) -> Guid {
+    match codec { .H264 => MFVideoFormat_H264, .Hevc => MFVideoFormat_HEVC, .Av1 => MFVideoFormat_AV1 }
+}
+
+/// The graphics card's encoders for `codec`, best first, on the card `luid` names or on any.
+/// `activate` makes the first one that will; otherwise 1 says there is one.
+priv fn find_encoder(luid: u64, codec: clip.Codec, activate: bool) -> u64 needs { Os, std.Unsafe } fails { Error } {
     let attrs: u64 = 0
     ok(Api.mf_create_attributes(mut attrs, 1), "MFCreateAttributes")?
     let blob = zalloc(8)
     wr64(blob, 0, luid)
-    let _ = Call.guid_2(method(attrs, IMFAttributes_SetBlob), attrs, [MFT_ENUM_ADAPTER_LUID], blob, 8)
+    if luid != 0 { let _ = Call.guid_2(method(attrs, IMFAttributes_SetBlob), attrs, [MFT_ENUM_ADAPTER_LUID], blob, 8) }
     let list: u64 = 0
     let count: u32 = 0
-    let kind = if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 }
     // Hardware encoders, best first.
-    let hr = Api.mft_enum([MFT_CATEGORY_VIDEO_ENCODER], 0x44, [MFMediaType_Video, MFVideoFormat_NV12], [MFMediaType_Video, kind], attrs, mut list, mut count)
+    let hr = Api.mft_enum([MFT_CATEGORY_VIDEO_ENCODER], 0x44, [MFMediaType_Video, MFVideoFormat_NV12], [MFMediaType_Video, subtype(codec)], attrs, mut list, mut count)
     release(attrs)
     Api.mem_free(blob)
     ok(hr, "look for a video encoder")?
     let mft: u64 = 0
     for i in 0..count.to_u64() {
         let a = rd64(list, i * 8)
-        if mft == 0 { let _ = Call.guid_out(method(a, IMFActivate_ActivateObject), a, [IID_IMFTransform], mut mft) }
+        if mft == 0 && activate { let _ = Call.guid_out(method(a, IMFActivate_ActivateObject), a, [IID_IMFTransform], mut mft) }
+        if mft == 0 && !activate { mft = 1 }
         release(a)
     }
     if list != 0 { Api.co_free(list) }
-    if mft == 0 { fail Error { what: if hevc { "find an HEVC encoder on the graphics card" } else { "find an H.264 encoder on the graphics card" }, hr: 0x8000_4001u32 } }
+    if mft == 0 { fail Error { what: "find an ${codec.name()} encoder on the graphics card", hr: 0x8000_4001u32 } }
     mft
+}
+
+/// The formats a graphics card here can encode, H.264 first. H.264 is there even if none can:
+/// the recorder says why it cannot record.
+pub fn encodable() -> Vec<clip.Codec> needs { Os, std.Unsafe } {
+    let out: Vec<clip.Codec> = [.H264]
+    for c in [clip.Codec.Hevc, .Av1] {
+        if try { find_encoder(0, c, false)? == 1 } catch { Error { .. } => false } { out.push(c) }
+    }
+    out
 }
 
 /// Sets one encoder option. Encoders differ in what they accept, so refusal is not an error.
@@ -73,8 +89,8 @@ priv fn option(codec: u64, scratch: u64, key: Guid, v: u32) needs { Os, std.Unsa
     let _ = Call.guid_1(method(codec, ICodecAPI_SetValue), codec, [key], scratch)
 }
 
-pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, hevc: bool, base: i64) -> Encoder needs { Os, std.Unsafe } fails { Error } {
-    let mft = find_encoder(gpu.luid, hevc)?
+pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, codec: clip.Codec, base: i64) -> Encoder needs { Os, std.Unsafe } fails { Error } {
+    let mft = find_encoder(gpu.luid, codec, true)?
     let scratch = zalloc(256)
     let attrs: u64 = 0
     ok(Call.out1(method(mft, IMFTransform_GetAttributes), mft, mut attrs), "read the encoder's attributes")?
@@ -88,24 +104,24 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, hevc: bool, b
     ok(Call.i2(method(manager, IMFDXGIDeviceManager_ResetDevice), manager, gpu.device, token.to_u64()), "share the graphics device")?
     ok(Call.i2(method(mft, IMFTransform_ProcessMessage), mft, 2, manager), "give the encoder the graphics device")?
 
-    let codec = query(mft, IID_ICodecAPI)
-    if codec != 0 {
+    let api = query(mft, IID_ICodecAPI)
+    if api != 0 {
         let bps = mbps * 1_000_000
         // Variable rate with a ceiling: a still desktop costs almost nothing.
-        option(codec, scratch, CODECAPI_AVEncCommonRateControlMode, 1)
-        option(codec, scratch, CODECAPI_AVEncCommonMeanBitRate, bps)
-        option(codec, scratch, CODECAPI_AVEncCommonMaxBitRate, bps / 2 * 3)
+        option(api, scratch, CODECAPI_AVEncCommonRateControlMode, 1)
+        option(api, scratch, CODECAPI_AVEncCommonMeanBitRate, bps)
+        option(api, scratch, CODECAPI_AVEncCommonMaxBitRate, bps / 2 * 3)
         // One keyframe a second: clips start on them.
-        option(codec, scratch, CODECAPI_AVEncMPVGOPSize, fps)
-        option(codec, scratch, CODECAPI_AVEncMPVDefaultBPictureCount, 0)
+        option(api, scratch, CODECAPI_AVEncMPVGOPSize, fps)
+        option(api, scratch, CODECAPI_AVEncMPVDefaultBPictureCount, 0)
     }
 
     let out = media_type()?
     let _ = set_guid(out, MF_MT_MAJOR_TYPE, MFMediaType_Video)
-    let _ = set_guid(out, MF_MT_SUBTYPE, if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 })
+    let _ = set_guid(out, MF_MT_SUBTYPE, subtype(codec))
     let _ = set_u32(out, MF_MT_AVG_BITRATE, mbps * 1_000_000)
-    // H.264 High, HEVC Main.
-    let _ = set_u32(out, MF_MT_MPEG2_PROFILE, if hevc { 1 } else { 100 })
+    // H.264 High, HEVC Main. AV1 encoders start at Main, 8 bits.
+    if codec != .Av1 { let _ = set_u32(out, MF_MT_MPEG2_PROFILE, if codec == .Hevc { 1 } else { 100 }) }
     let input = media_type()?
     let _ = set_guid(input, MF_MT_MAJOR_TYPE, MFMediaType_Video)
     let _ = set_guid(input, MF_MT_SUBTYPE, MFVideoFormat_NV12)
@@ -129,7 +145,7 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, hevc: bool, b
     ok(Call.i2(method(mft, IMFTransform_ProcessMessage), mft, 0x1000_0000, 0), "start the encoder")?
     ok(Call.i2(method(mft, IMFTransform_ProcessMessage), mft, 0x1000_0003, 0), "start the encoder's stream")?
 
-    let e = Encoder { gpu, mft, events, manager, scratch, base, codec, width: w, height: h, hevc }
+    let e = Encoder { gpu, mft, events, manager, scratch, base, api, width: w, height: h, codec }
     for _ in 0..SURFACES { e.surfaces.push(gpu.texture(w, h, FORMAT_NV12, BIND_TARGET, false)?) }
     move e
 }
@@ -160,7 +176,7 @@ priv fn Encoder.feed(mut e: Encoder) needs { Os, std.Unsafe } fails { Error } {
 priv fn Encoder.submit(mut e: Encoder, ix: u64, at: i64, duration: i64) needs { Os, std.Unsafe } fails { Error } {
     // The encoder counts frames, but a still desktop has few of them: ask by the clock as well.
     if at - e.key_at >= 10_000_000 {
-        if e.codec != 0 { option(e.codec, e.scratch, CODECAPI_AVEncVideoForceKeyFrame, 1) }
+        if e.api != 0 { option(e.api, e.scratch, CODECAPI_AVEncVideoForceKeyFrame, 1) }
         e.key_at = at
     }
     let buffer: u64 = 0
@@ -245,7 +261,7 @@ pub fn Encoder.close(e: Encoder) needs { Os, std.Unsafe } {
     // An asynchronous encoder keeps its threads and sessions until it is told to stop.
     let shutdown = query(e.mft, IID_IMFShutdown)
     if shutdown != 0 { let _ = Call.i0(method(shutdown, 3), shutdown); release(shutdown) }
-    release(e.codec)
+    release(e.api)
     release(e.events)
     release(e.mft)
     release(e.manager)
