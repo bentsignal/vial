@@ -85,7 +85,17 @@ pub fn copy_files(paths: [str], png: [u8]) -> bool needs { Os } {
 }
 
 /// Shows a file in its folder.
-pub fn reveal(path: str) needs { Os } { open_path("explorer.exe", "/select,\"${path}\"") }
+pub fn reveal(path: str) needs { Os } {
+    // Explorer's own way, which also finds a window that has the folder open already. It comes to the front.
+    let _ = Api.allow_foreground(0xffff_ffff)
+    let item = Api.item_of_path(wide(path).view_of())
+    if item != 0 {
+        let done = Api.open_folder_and_select(item, 0, 0, 0) >= 0
+        Api.free_item(item)
+        if done { return }
+    }
+    open_path("explorer.exe", "/select,\"${path}\"")
+}
 
 /// Asks for a folder. Empty when the user changes their mind.
 pub fn pick_folder(owner: u64) -> str needs { Os, std.Unsafe } {
