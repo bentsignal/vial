@@ -1,0 +1,31 @@
+/// What the recorder tells the library to show in the corner of the screen when something is saved
+/// outside a game, as one piece of text: on its command line, or passed on to the one already showing.
+namespace clip
+
+@derive(Copy, Eq) pub enum Saved { Clip, Recording, Screenshot }
+
+/// What was saved, where, and whether the notice should offer to be the last.
+@derive(Eq) pub struct News { pub what: Saved, pub path: str, pub ask: bool }
+
+/// `clip 1 C:\Videos\Vial\Desktop\a.mp4`: what, whether to ask, and the path, which may have spaces.
+pub fn News.text(n: News) -> str {
+    let what = match n.what { .Clip => "clip", .Recording => "recording", .Screenshot => "screenshot" }
+    "${what} ${if n.ask { "1" } else { "0" }} ${n.path}"
+}
+
+pub fn News.read(text: str) -> Option<News> {
+    let first = try { text.find(" ")? } catch { std.NotFound { .. } => return .None }
+    let what = match text[0..first] { "clip" => Saved.Clip, "recording" => Saved.Recording, "screenshot" => Saved.Screenshot, _ => return .None }
+    let rest = text[first + 1..text.len()]
+    if rest.len() < 3 || rest.byte(1) != ' ' || (rest.byte(0) != '0' && rest.byte(0) != '1') { return .None }
+    .Some(News { what, ask: rest.byte(0) == '1', path: rest[2..rest.len()].clone() })
+}
+
+test "what to tell comes through as it went in" {
+    let n = News { what: .Recording, path: "C:\\Videos\\Vial\\Tom & Jerry\\Vial 1.mp4", ask: true }
+    assert n.text() == "recording 1 C:\\Videos\\Vial\\Tom & Jerry\\Vial 1.mp4"
+    assert News.read(n.text()) == .Some(n)
+    let s = News { what: .Screenshot, path: "D:\\a.png", ask: false }
+    assert News.read(s.text()) == .Some(s)
+    assert News.read("") == .None && News.read("clip") == .None && News.read("clip 1 ") == .None && News.read("film 1 C:\\a.mp4") == .None
+}

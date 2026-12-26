@@ -49,11 +49,11 @@ From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to s
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
-Saving a clip or recording of the desktop, never over a game, shows one of Windows' notifications, and a click
-opens it in the window (`win/toast.blood`, `recorder/news.blood`). Windows hands clicks to a COM object the
-recorder lists, named under `HKCU\Software\Classes\AppUserModelId\Vial`, and starts `Vial.exe --toast` for one
-when Vial is not running. Windows keeps what it first read there, so try changes to that under a new name. To try
-a click from a script, call `INotificationActivationCallback.Activate` on that object with `open <path>` or `never`.
+Saving outside a game shows a notice in the corner of the screen for a few seconds, and a click opens what was
+saved in the window. It is Vial's own, not one of Windows' notifications, so that it looks like Vial, works
+whatever Windows' notification settings are, and is kept out of recordings. The recorder starts
+`VialLibrary.exe --tell "clip 1 <path>"` (`clip/news.blood`, `library/news.blood`), which hands it to the notice
+that is already up, if there is one. Try it by running that.
 
 Kills and deaths come from Counter-Strike's Game State Integration: the recorder puts
 `gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1 port 47625

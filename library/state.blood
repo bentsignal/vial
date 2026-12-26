@@ -76,6 +76,10 @@ pub enum Msg {
     OpenAfterGames { yes: bool }
     /// Asks that again another time.
     Later
+    /// On the notice of something saved: show it, close the notice, or never show one again.
+    Watch
+    Dismiss
+    NoMoreNews
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -176,8 +180,6 @@ pub struct State {
     pub notice_until: i64 = 0
     /// Whether Vial asks if it should open after games: it just did for the first time.
     pub asking: bool = false
-    /// How often the recorder had changed the settings when last looked.
-    pub changed: Option<u64> = .None
     pub version: str = ""
     pub release: Option<Release> = .None
     /// Which dev build this is, if it is one.
@@ -212,6 +214,8 @@ const PREVIEW_W: u32 = 1280
 pub const UPDATE: str = "VialUpdate"
 /// The one that says the window was brought up because a game was closed.
 pub const RAISED: str = "VialRaised"
+/// And the one that says the settings were changed elsewhere: a notice was told not to come again.
+pub const RELOAD: str = "VialReload"
 const PREVIEW_H: u32 = 720
 /// How many thumbnails are kept. Windows keeps at most 256 pictures for a window.
 priv const KEPT: u64 = 120
@@ -408,9 +412,11 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.settings.open_after = yes
             s.settings.open_after_asked = true
             s.save_settings()
-            if !yes { s.say("Vial will not open after games. Settings can change that.") }
+            if !yes { s.say("Got it. Vial won't open after games anymore. You can change this in Settings.") }
         }
         .Later => s.asking = false
+        // The notice's own.
+        .Watch | .Dismiss | .NoMoreNews => {}
     }
 }
 
@@ -548,6 +554,7 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
         if win.Api.remove_prop(s.window, win.wide(UPDATE).view_of()) != 0 { s.update_now(d) }
         // Or because a game was closed, or to show a clip.
         if win.Api.remove_prop(s.window, win.wide(RAISED).view_of()) != 0 { s.raised() }
+        if win.Api.remove_prop(s.window, win.wide(RELOAD).view_of()) != 0 { s.settings = win.load_settings(); s.dirty = true }
         let wanted = asked_to_open(s.window)
         if wanted.len() > 0 { s.open_file(d, wanted) }
         // One may be finished while the user waits for it here.
@@ -576,7 +583,7 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
     if found != s.microphones { s.microphones = found; s.dirty = true }
 }
 
-priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     let r = Recorder {}
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
@@ -592,10 +599,6 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
         let saved = p.get(.Saved)
-        // The recorder changed the settings: a notification was told to stop.
-        let changed = p.get(.Changed)
-        if s.changed.is_some() && s.changed != .Some(changed) { s.settings = win.load_settings(); s.dirty = true }
-        s.changed = .Some(changed)
         p.close()
         if saved != s.saved { s.saved = saved; s.rescan(d) }
     }

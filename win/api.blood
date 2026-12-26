@@ -101,7 +101,6 @@ pub shareable extern service Api {
     fn reg_get(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut out: [u16], mut bytes: u32) -> i32 = "RegGetValueW";
     fn reg_set(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetKeyValueW";
     fn reg_delete(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
-    fn reg_delete_tree(root: u64, @ptr key: [u16]) -> i32 = "RegDeleteTreeW";
     fn reg_open(root: u64, @ptr key: [u16], options: u32, access: u32, mut out: u64) -> i32 = "RegOpenKeyExW";
     fn reg_enum(key: u64, index: u32, @ptr mut name: [u16], mut len: u32, reserved: u64, class: u64, class_len: u64, time: u64) -> i32 = "RegEnumKeyExW";
     fn reg_close(key: u64) -> i32 = "RegCloseKey";
@@ -146,10 +145,8 @@ pub shareable extern service Api {
     fn co_initialize(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";
     fn co_create(@ptr clsid: [Guid], outer: u64, ctx: u32, @ptr iid: [Guid], mut out: u64) -> i32 = "CoCreateInstance";
     fn co_free(p: u64) = "CoTaskMemFree";
-    fn co_register(@ptr clsid: [Guid], object: u64, context: u32, flags: u32, mut cookie: u32) -> i32 = "CoRegisterClassObject";
     fn create_hstring(@ptr text: [u16], len: u32, mut out: u64) -> i32 = "WindowsCreateString";
     fn delete_hstring(h: u64) -> i32 = "WindowsDeleteString";
-    fn hstring_text(h: u64, mut len: u32) -> u64 = "WindowsGetStringRawBuffer";
     fn activation_factory(class: u64, @ptr iid: [Guid], mut out: u64) -> i32 = "RoGetActivationFactory";
 
     // graphics

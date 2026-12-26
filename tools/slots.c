@@ -26,16 +26,12 @@
 #include <windows.graphics.capture.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
-#include <windows.ui.notifications.h>
-#include <windows.data.xml.dom.h>
-#include <activation.h>
 #include <wmcodecdsp.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <winhttp.h>
 #define CAP(n) __x_ABI_CWindows_CGraphics_CCapture_C##n
-#define TOAST(n) __x_ABI_CWindows_CUI_CNotifications_C##n
 #define SLOT(I,M) printf("pub const %s_%s: u64 = %zu\n", #I, #M, offsetof(I##Vtbl, M)/8)
 #define CAT(a,b) a##b
 #define VT(I) CAT(I,Vtbl)
@@ -60,9 +56,6 @@ int main(void){
   SLOTX(ICaptureFrame,CAP(IDirect3D11CaptureFrame),get_Surface);SLOTX(ICaptureFrame,CAP(IDirect3D11CaptureFrame),get_SystemRelativeTime);SLOTX(ICaptureFrame,CAP(IDirect3D11CaptureFrame),get_ContentSize);
   SLOTX(ICaptureSession,CAP(IGraphicsCaptureSession),StartCapture);SLOTX(ICaptureSession2,CAP(IGraphicsCaptureSession2),put_IsCursorCaptureEnabled);SLOTX(ICaptureSession3,CAP(IGraphicsCaptureSession3),put_IsBorderRequired);SLOTX(ICaptureSession5,CAP(IGraphicsCaptureSession5),put_MinUpdateInterval);
   printf("pub const IClosable_Close: u64 = 6\n");
-  SLOT(IActivationFactory,ActivateInstance);SLOTX(IXmlDocumentIO,__x_ABI_CWindows_CData_CXml_CDom_CIXmlDocumentIO,LoadXml);
-  SLOTX(IToastNotificationFactory,TOAST(IToastNotificationFactory),CreateToastNotification);
-  SLOTX(IToastNotificationManagerStatics,TOAST(IToastNotificationManagerStatics),CreateToastNotifierWithId);SLOTX(IToastNotifier,TOAST(IToastNotifier),Show);
   SLOT(IMFActivate,ActivateObject);SLOT(IMFActivate,GetAllocatedString);SLOT(IMFActivate,ShutdownObject);
   SLOT(IMFAttributes,SetUINT32);SLOT(IMFAttributes,SetUINT64);SLOT(IMFAttributes,SetGUID);SLOT(IMFAttributes,SetBlob);SLOT(IMFAttributes,SetUnknown);SLOT(IMFAttributes,GetUINT32);SLOT(IMFAttributes,GetUINT64);SLOT(IMFAttributes,GetGUID);SLOT(IMFAttributes,GetBlobSize);SLOT(IMFAttributes,GetBlob);
   SLOT(IMFTransform,GetAttributes);SLOT(IMFTransform,SetInputType);SLOT(IMFTransform,SetOutputType);SLOT(IMFTransform,GetInputAvailableType);SLOT(IMFTransform,GetOutputAvailableType);SLOT(IMFTransform,GetOutputCurrentType);SLOT(IMFTransform,GetOutputStreamInfo);SLOT(IMFTransform,ProcessMessage);SLOT(IMFTransform,ProcessInput);SLOT(IMFTransform,ProcessOutput);SLOT(IMFTransform,GetStreamIDs);
@@ -85,9 +78,6 @@ int main(void){
   GS("IID_IFramePoolStatics2","{589b103f-6bbc-5df5-a991-02e28b3b66d5}");
   GS("IID_ICaptureSession2","{2c39ae40-7d2e-5044-804e-8b6799d4cf9e}");GS("IID_ICaptureSession3","{f2cdd966-22ae-5ea1-9596-3a289344c3be}");GS("IID_ICaptureSession5","{67c0ea62-1f85-5061-925a-239be0ac09cb}");
   GS("IID_IDirect3DDevice","{a37624ab-8d5f-4650-9d3e-9eae3d9bc670}");
-  GS("IID_IActivationFactory","{00000035-0000-0000-c000-000000000046}");GS("IID_IXmlDocumentIO","{6cd0e74e-ee65-4489-9ebf-ca43e87ba637}");GS("IID_IXmlDocument","{f7f3a506-1e87-42d6-bcfb-b8c809fa5494}");
-  GS("IID_IToastNotificationFactory","{04124b20-82c6-4229-b109-fd9ed4662b53}");GS("IID_IToastNotificationManagerStatics","{50ac103f-d235-4598-bbef-98fe4d1a3ad4}");
-  GS("IID_IClassFactory","{00000001-0000-0000-c000-000000000046}");GS("IID_INotificationActivationCallback","{53e31837-6600-4a81-9395-75cffe746f94}");
   {GUID c={0x30d5a829,0x7fa4,0x4026,{0x83,0xbb,0xd7,0x5b,0xae,0x4e,0xa9,0x9e}};GUIDC("IID_IClosable",c);}
   {GUID a={0xa9b3d012,0x3df2,0x4ee3,{0xb8,0xd1,0x86,0x95,0xf4,0x57,0xd3,0xc1}};GUIDC("IID_IDxgiInterfaceAccess",a);}
   GUIDC("IID_IMFTransform",IID_IMFTransform);GS("IID_IMFShutdown","{97ec2ea4-0e42-4937-97ac-9d6d328824e1}");GUIDC("IID_IMFMediaEventGenerator",IID_IMFMediaEventGenerator);GUIDC("IID_ICodecAPI",IID_ICodecAPI);GUIDC("IID_IMFMediaEngineClassFactory",IID_IMFMediaEngineClassFactory);GUIDC("IID_IMFMediaEngineNotify",IID_IMFMediaEngineNotify);GUIDC("IID_IMFMediaEngineEx",IID_IMFMediaEngineEx);GUIDC("IID_IMFDXGIBuffer",IID_IMFDXGIBuffer);

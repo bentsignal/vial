@@ -62,12 +62,13 @@ priv fn confirm(s: State, mut v: ui.View<Msg>) {
 /// The first time Vial opens after a game, whether it should each time.
 priv fn ask_after_games(mut v: ui.View<Msg>) {
     let t = look()
-    question(mut v, "Open Vial every time you close a game?", .Later) { mut v =>
-        v.text("why", "You saved clips in the game you just closed, so Vial opened to show them. It can do this each time, or never again. Settings can change it later.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+    question(mut v, "Open Vial when you close a game?", .Later) { mut v =>
+        v.text("why", "You saved clips while you played, so Vial opened to show them. Should it do this every time?", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.text("later", "You can change this anytime in Settings.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.space()
             button(mut v, "no", "Don't open again", .Glass, .OpenAfterGames(false))
-            button(mut v, "yes", "Keep opening", .Blood, .OpenAfterGames(true))
+            button(mut v, "yes", "Yes, every time", .Blood, .OpenAfterGames(true))
         }
         v.key(.Enter, ui.Mods {}, .OpenAfterGames(true))
     }
@@ -597,7 +598,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         }
         section(mut v, "files", "Files", "") { mut v =>
             files_row(s, mut v)
-            switch(mut v, "notify", "Notify me when a clip or recording of the desktop is saved", c.notify, .Set(.Notify))
+            switch(mut v, "notify", "Show a notification when you save something outside a game", c.notify, .Set(.Notify))
             switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
         }
         section(mut v, "about", "About", "") { mut v =>
