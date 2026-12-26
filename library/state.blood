@@ -13,7 +13,6 @@ namespace library
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
 
-@derive(Copy, Eq)
 pub enum Msg {
     Go { page: Page }
     Open { index: u64 }
@@ -49,6 +48,8 @@ pub enum Msg {
     MarkTo
     Trim
     Copy
+    /// In a dev build, copies to the released Vial's clips.
+    ToStable
     Reveal
     /// Asks first.
     Delete
@@ -56,6 +57,15 @@ pub enum Msg {
     Keep
     /// Keeps the whole clip again.
     Whole
+    /// Shows only the clips that have every word of this.
+    Find { text: str }
+    /// Goes to the search.
+    Search
+    /// Asks for a new name for the clip, and what was typed for it.
+    Rename
+    Name { change: ui.FieldChange }
+    NameNow
+    KeepName
     Set { change: Change }
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
@@ -112,6 +122,14 @@ pub struct Opened {
     pub trimming: bool = false
 }
 
+/// A clip that is being given a name, and the name so far. `here` when it is typed where the open
+/// clip's name is, and not in a question.
+pub struct Naming {
+    pub path: str, pub field: ui.TextField, pub here: bool = false
+    /// The name it was given, and the one it has without: the game's and when.
+    pub given: str = "", pub plain: str = ""
+}
+
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
@@ -129,7 +147,19 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 pub struct State {
     pub host: u64
     pub page: Page = .Clips
+    /// Every clip, and what each can be found by.
+    pub all: Vec<Item> = []
+    pub words: Vec<str> = []
+    /// What is searched for, and the clips that are found: all of them without a search.
+    pub query: str = ""
     pub items: Vec<Item> = []
+    pub naming: Option<Naming> = .None
+    /// Whether the search has the keyboard.
+    pub typing: bool = false
+    /// What has the keyboard, since when, and whether a field's caret shows now: it blinks.
+    pub focus: ui.Id = ui.Id.none()
+    pub blink_at: i64 = 0
+    pub caret: bool = true
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -183,6 +213,14 @@ pub struct State {
     pub asking: bool = false
     /// The same for the notices: one of them was just clicked for the first time.
     pub asking_news: bool = false
+    /// The button the pointer rests on, and since when. Its words show after a while, where the
+    /// pointer was then, until it leaves or something is pressed.
+    pub tip_on: Tip = .Nothing
+    pub tip_since: i64 = 0
+    pub tip: Tip = .Nothing
+    pub tip_x: f32 = 0.0
+    pub tip_y: f32 = 0.0
+    pub tip_pressed: bool = false
     pub version: str = ""
     pub release: Option<Release> = .None
     /// Which dev build this is, if it is one.
@@ -270,15 +308,93 @@ priv fn State.select_to(mut s: State, index: u64) {
     }
 }
 
+/// Shows the clips that have every word of the search, and keeps only those of them selected.
+priv fn State.refilter(mut s: State) {
+    let terms = terms_of(s.query)
+    let shown: Vec<Item> = []
+    for i in 0..s.all.len() { if found(s.words[i], terms) { shown.push(s.all[i].clone()) } }
+    s.items = shown
+    // A menu is about a place in the list, which may have moved.
+    s.menu = .None
+    s.asked = .None
+    let still: Vec<str> = []
+    for p in s.selected { if s.items.any({ i => i.path == p }) { still.push(p.clone()) } }
+    s.selected = still
+}
+
+/// Asks for a name for the clip that is open or has the menu. It starts with the one it was given.
+pub fn State.start_naming(mut s: State, here: bool) {
+    let targets = s.targets()
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let given = ""
+    let plain = ""
+    for i in s.all { if i.path == path { given = given_name(path, i.source); plain = plain_name(i.source, i.saved, s.zone) } }
+    // All of it is chosen, as in Explorer, so that typing replaces it.
+    let field = ui.TextField {}
+    field.set(given)
+    field.select_all()
+    s.naming = .Some(Naming { path, field, here, given, plain })
+}
+
+/// Gives the clip its new name: the file is renamed, so the name is the same everywhere.
+priv fn State.name_now(mut s: State) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs } {
+    let .Some(n) = s.naming else { return }
+    let typed = n.field.value.trim()
+    // Without a name it is called what Vial called it.
+    if typed.len() == 0 && (n.given.len() == 0 || n.plain.len() == 0) { s.naming = .None; return }
+    let old = n.path.clone()
+    let name = clip.file_name(if typed.len() == 0 { n.plain } else { typed })
+    let new = "${win.folder_of(old)}\\${name}${old[old.len() - 4..old.len()]}"
+    if new == old { s.naming = .None; return }
+    // Only the case of its letters may change.
+    let same = std.text.ascii_lower_str(new) == std.text.ascii_lower_str(old)
+    if !same && (try { std.sys.Fs.exists(new)? } catch { std.sys.IoError { .. } => true }) { s.say("There is already one called ${name}"); return }
+    // The player holds the file open.
+    let playing = false
+    s.with_open { mut o => if o.item.path == old { if std.mem.take(mut o.player) is .Some(p) { p.close(); playing = true } } }
+    let done = try { std.sys.Fs.rename(old, new)?; true } catch { std.sys.IoError { .. } => false }
+    if done { s.moved(old, new) }
+    if playing { let volume = loudness(s.settings.player_volume); s.with_open { mut o => start(mut o, volume, o.at, o.playing) } }
+    if !done { s.say("Windows would not rename it. Another program may have it open."); return }
+    s.naming = .None
+}
+
+/// Follows a file that was renamed.
+priv fn State.moved(mut s: State, old: str, new: str) {
+    let today = day_of(s.today, s.zone)
+    for i in 0..s.all.len() {
+        if s.all[i].path != old { continue }
+        let item = s.all[i].clone()
+        item.path = new.clone()
+        s.words[i] = words_of(item, s.zone, today)
+        s.all[i] = move item
+    }
+    s.selected = [if p == old { new.clone() } else { p.clone() } for p in s.selected]
+    let thumbs: Vec<Thumb> = []
+    for t in s.thumbs { let k = t.clone(); if k.path == old { k.path = new.clone() }; thumbs.push(move k) }
+    s.thumbs = thumbs
+    let cuts: Vec<Cut> = []
+    for c in s.cuts { let k = c.clone(); if k.path == old { k.path = new.clone(); s.cut_changed = true }; cuts.push(move k) }
+    s.cuts = cuts
+    s.with_open { mut o => if o.item.path == old { o.item.path = new.clone() } }
+    s.refilter()
+}
+
 /// Handles one message.
 pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
+    s.tip = .Nothing
+    s.tip_pressed = true
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            // Going away from a name that is typed above the clip keeps it.
+            if s.naming is .Some(n) { if n.here { s.name_now() } }
+            s.naming = .None
             s.close_clip()
             s.selected = []
             s.page = page
@@ -313,12 +429,23 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             let copied = if targets.len() == 1 { "Copied" } else { "Copied ${targets.len()} files" }
             s.say(if win.copy_files(targets, png) { copied } else { "Windows would not let the clipboard go. Try again." })
         }
+        .ToStable => if targets.len() > 0 && s.mine.is_some() {
+            d.add(.ToStable { paths: targets.clone() })
+            s.waiting += 1
+            s.say(if targets.len() == 1 { "Copying to stable" } else { "Copying ${targets.len()} files to stable" })
+        }
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
         .Delete => {
             s.doomed = targets
             s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
         }
         .Keep => s.doomed = []
+        .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
+        // The field takes them when it is drawn: `main` does it.
+        .Search | .Rename => {}
+        .Name(change) => if std.mem.take(mut s.naming) is .Some(n) { let m = move n; let _ = m.field.apply_change(change.clone()); s.naming = .Some(move m); s.blink_at = s.now }
+        .NameNow => s.name_now()
+        .KeepName => s.naming = .None
         .DeleteNow => {
             let doomed = std.mem.take(mut s.doomed)
             if doomed.len() == 0 { return }
@@ -539,11 +666,54 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
     s.say("Checking for updates")
 }
 
+/// How long a field's caret shows, and then does not.
+priv const BLINK: i64 = clip.SECOND * 53 / 100
+
+/// Whether something is typed into a field.
+pub fn State.in_field(s: State) -> bool { s.focus == search_field() || s.focus == name_field() || s.focus == title_field() }
+
+/// Takes note of what has the keyboard. A name typed above the clip is kept when it is left, as
+/// in Explorer.
+pub fn State.focus_on(mut s: State, id: ui.Id) needs { win.Os } {
+    s.typing = id == search_field()
+    if id == s.focus { return }
+    if s.focus == title_field() { if s.naming is .Some(n) { if n.here { s.messages.push(.NameNow) } } }
+    s.focus = id
+    s.blink_at = win.now()
+    s.caret = true
+    s.dirty = true
+}
+
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
+    // Until the caret blinks.
+    if s.in_field() { return std.num.max(((BLINK - (s.now - s.blink_at) % BLINK) * 1000 / clip.SECOND).to_u64(), 1) }
     if s.pictures { return 15 }
+    if s.tip_waits() { return 50 }
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
+}
+
+/// How long the pointer rests on a button before its words show.
+priv const TIP_WAIT: i64 = clip.SECOND * 3 / 5
+
+priv fn State.tip_waits(s: State) -> bool { s.tip_on != .Nothing && s.tip == .Nothing && !s.tip_pressed }
+
+/// Shows the words of the button the pointer rests on, or stops.
+priv fn State.tips(mut s: State) needs { win.Os } {
+    let on = s.seen.tip
+    if on != s.tip_on {
+        s.tip_on = on
+        s.tip_since = s.now
+        s.tip_pressed = false
+        if s.tip != .Nothing { s.tip = .Nothing; s.dirty = true }
+    } else if s.tip_waits() && s.now - s.tip_since > TIP_WAIT {
+        s.tip = on
+        let (x, y) = pointer(s.window)
+        s.tip_x = x
+        s.tip_y = y
+        s.dirty = true
+    }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
@@ -553,6 +723,9 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
     s.now = win.now()
     if s.now > s.settle { s.settle_now() }
     s.choose()
+    let caret = !s.in_field() || (s.now - s.blink_at) / BLINK % 2 == 0
+    if caret != s.caret { s.caret = caret; s.dirty = true }
+    s.tips()
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now
@@ -618,26 +791,23 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
     if s.waiting > 0 && !(done is .Thumb { .. }) { s.waiting -= 1 }
     match move done {
         .Items(items) => {
-            // A menu is about a place in the list, which may have moved.
-            s.menu = .None
-            s.items = items
+            let today = day_of(s.today, s.zone)
+            s.words = [words_of(i, s.zone, today) for i in items]
+            s.all = items
             s.scanned = true
-            let still: Vec<str> = []
-            for p in s.selected { if s.items.any({ i => i.path == p }) { still.push(p.clone()) } }
-            s.selected = still
+            s.refilter()
             // An empty list may be a drive that is not there.
-            if s.items.len() > 0 {
+            if s.all.len() > 0 {
                 let left: Vec<Cut> = []
-                for c in s.cuts { if s.items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
+                for c in s.cuts { if s.all.any({ i => i.path == c.path }) { left.push(c.clone()) } }
                 if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
             }
             // Forget the thumbnails of files that are gone, and of those that had none: they may now.
             let keep: Vec<Thumb> = []
             for t in s.thumbs {
-                if !t.image.is_none() && s.items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
+                if !t.image.is_none() && s.all.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
             }
             s.thumbs = keep
-            s.asked = .None
         }
         .Thumb { path, picture } => {
             let left: Vec<Thumb> = []
@@ -671,6 +841,11 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         }
         .Builds { stable, found } => { s.no_builds = "There are no builds to try right now"; s.stable = stable; s.builds = found; s.dirty = true }
         .NoBuilds(why) => { s.no_builds = why; s.dirty = true }
+        .ToStable { copied, there, failed } => s.say(
+            if failed > 0 { if copied + there + failed == 1 { "Could not copy it to stable" } else { "Could not copy ${failed} of them to stable" } }
+            else if copied == 0 { if there == 1 { "It is in stable already" } else { "They are in stable already" } }
+            else if copied + there == 1 { "Copied to stable" } else { "Copied ${copied + there} files to stable" }
+        )
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }
@@ -728,13 +903,18 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
         // The thumbnail of a file that Vial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }
-        // Decoding to the preview's size saves copying 4K.
-        let (w, h) = fit(o.w, o.h, PREVIEW_W, PREVIEW_H)
-        o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
-        if o.player is .Some(p) { p.volume(loudness(s.settings.player_volume)); p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
+        start(mut o, loudness(s.settings.player_volume), o.from, true)
     } else { d.add(.View { path: item.path.clone() }); s.waiting += 1 }
     s.open = .Some(move o)
     s.page = .Clip
+}
+
+/// Opens a clip's player at `at` seconds.
+priv fn start(mut o: Opened, volume: f64, at: f64, play: bool) needs { win.Os, win.Notify, std.Unsafe } {
+    // Decoding to the preview's size saves copying 4K.
+    let (w, h) = fit(o.w, o.h, PREVIEW_W, PREVIEW_H)
+    o.player = try { .Some(win.Player.open(o.item.path, w, h)?) } catch { win.Error { .. } => .None }
+    if o.player is .Some(p) { p.volume(volume); p.seek(at + o.lead); p.play(play); o.playing = play } else { o.broken = true }
 }
 
 /// `w` by `h` scaled to fit, in even numbers.

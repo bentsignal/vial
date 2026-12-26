@@ -15,7 +15,12 @@ namespace library
     /// How far down the list goes, and how tall the window's part of it is.
     pub most: f32 = 0.0
     pub tall: f32 = 1.0
+    /// The button with words about it that the pointer is on.
+    pub tip: Tip = .Nothing
 }
+
+/// Buttons whose names alone could be mistaken for each other.
+@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable }
 
 /// The header above the list.
 priv const TOP: f32 = 60.0
@@ -64,10 +69,12 @@ pub fn Seen.scroll_at(seen: Seen, y: f32) -> f32 {
 pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
     let t = look()
     if s.scanned && s.items.len() == 0 {
+        let searched = s.all.len() > 0
         v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-            v.text("title", "No clips yet", v.style(text_style(18.0, ui.FACE_SEMIBOLD, t.text)))
-            v.text("how", how_to(s.settings), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+            v.text("title", if searched { "Nothing matches \u{201c}${s.query.trim()}\u{201d}" } else { "No clips yet" }, v.style(text_style(18.0, ui.FACE_SEMIBOLD, t.text)))
+            v.text("how", if searched { "Search by name, game, map, day, month or time, or by kills, deaths and markers." } else { how_to(s.settings) }, v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         }
+        if searched { v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .Search) }
         return Seen {}
     }
     let room = v.width() - EDGE * 2.0
@@ -104,13 +111,17 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
     }
     v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
     let none = ui.Mods {}
-    v.key(.Home, none, .Scroll(-1.0e9))
-    v.key(.End, none, .Scroll(1.0e9))
     v.key(.PageUp, none, .Scroll(0.0 - seen.tall * 0.9))
     v.key(.PageDown, none, .Scroll(seen.tall * 0.9))
     v.key(.Up, none, .Scroll(-96.0))
     v.key(.Down, none, .Scroll(96.0))
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .Search)
+    // The search needs the rest while it is typed in.
+    if s.typing { return seen }
+    v.key(.Home, none, .Scroll(-1.0e9))
+    v.key(.End, none, .Scroll(1.0e9))
     v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true }, .SelectAll)
+    if s.selected.len() == 1 { v.key(ui.KeyIn.F { n: 2 }, none, .Rename) }
     if s.selected.len() > 0 {
         v.key(.Escape, none, .SelectNone)
         v.key(.Delete, none, .Delete)
@@ -174,8 +185,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
             if under || selecting { v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v => tick_box(k, chosen, mut v) } }
         }
         v.row("words", ui.Box { h: .Fixed(18.0), gap: 8.0 }) { mut v =>
-            v.text("source", item.source, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
-            v.space()
+            v.row("title", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("text", title_of(item), v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) }
             v.text("when", "${time_name(item.saved, s.zone)}, ${size_name(item.bytes)}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
         }
     }
