@@ -441,7 +441,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
         }
     }
     // A name is typed above.
-    if s.naming.is_some() { return }
+    if s.naming.is_some() { return tip }
     let none = ui.Mods {}
     v.key(.Escape, none, .Go(.Clips))
     v.key(.Delete, none, .Delete)
