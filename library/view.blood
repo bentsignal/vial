@@ -78,7 +78,7 @@ priv fn ask_after_games(mut v: ui.View<Msg>) {
 priv fn ask_news(mut v: ui.View<Msg>) {
     let t = look()
     question(mut v, "Keep showing notifications?", .Later) { mut v =>
-        v.text("why", "Each time you save a clip, recording or screenshot outside a game, Vial shows one, so you can open it right away.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.text("why", "Each time you save a clip, recording or screenshot outside a game, Vial shows you a notification so that you can open it right away.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.space()
             button(mut v, "no", "Don't show them again", .Glass, .Notifications(false))

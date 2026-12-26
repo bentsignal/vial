@@ -37,8 +37,9 @@ pub struct Settings {
     /// Whether the user chose that: the first time, the clips ask. Up to 0.1.9 it was off unless turned
     /// on, so `read` turns it on for whoever never chose.
     pub open_after_asked: bool = false
-    /// A notification when a clip or recording of the desktop is saved, which opens it when clicked.
-    pub notify: bool = true
+    /// A notification when a clip, recording or screenshot of the desktop is saved, which opens it when
+    /// clicked. Off until the user turns it on.
+    pub notify: bool = false
     /// Whether the user chose that. Until then the window asks when one of them opens it.
     pub notify_asked: bool = false
     /// How loud the library plays clips, in percent.
@@ -162,13 +163,13 @@ test "sounds that were off stay off" {
 test "Vial opens after a game until the user says no, and remembers it" {
     assert Settings.read("{\"open_after\":false}").open_after
     let s = Settings.read("{}")
-    assert s.open_after && !s.open_after_asked && s.notify && !s.notify_asked
+    assert s.open_after && !s.open_after_asked && !s.notify && !s.notify_asked
     s.open_after = false
     s.open_after_asked = true
-    s.notify = false
+    s.notify = true
     s.notify_asked = true
     let again = Settings.read(std.json.encode(s))
-    assert !again.open_after && again.open_after_asked && !again.notify && again.notify_asked
+    assert !again.open_after && again.open_after_asked && again.notify && again.notify_asked
 }
 
 test "sizes keep the display's shape" {
