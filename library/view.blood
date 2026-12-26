@@ -25,17 +25,82 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
+        if s.naming is .Some(n) { if !n.here { naming(n.field, n.given, n.plain, s.caret, mut v) } }
         if s.notice.len() > 0 { notice(s.notice, mut v) }
     }
     seen
 }
 
-priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg: Msg) {
+/// Where the search is, and the field for a new name, to give them the keys. The keys are those
+/// they are drawn under.
+pub fn search_field() -> ui.Id { ui.key("window").child("root").child("header").child("search").child("find") }
+pub fn name_field() -> ui.Id { ui.key("window").child("question").child("place").child("panel").child("name").child("field") }
+pub fn title_field() -> ui.Id { ui.key("window").child("root").child("header").child("name").child("title").child("field") }
+
+/// The ink of a field's caret: it blinks while the field has the keyboard.
+priv fn caret_ink(s: State) -> ui.Color { if s.caret { look().text } else { ui.Color.clear() } }
+
+/// The search: as each key is typed, only the clips with all of its words are shown.
+priv fn search(s: State, mut v: ui.View<Msg>) {
+    let t = look()
+    let w = std.num.clamp(v.width() * 0.22, 180.0, 280.0)
+    v.stack("search", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
+        // A field shows its label while it is empty, which is only a hint.
+        let style = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(if s.query.len() > 0 { t.text } else { t.subtle }), caret_ink: .Some(caret_ink(s))
+            pad: ui.Insets { left: 34.0, top: 7.0, right: 32.0, bottom: 7.0 }, ..groove(8.0)
+        })
+        v.field("find", "Search", s.query, ui.FieldSpec { h: .Fill, style }, { move text => .Find(text) })
+        v.on_key(.Escape, ui.Mods {}, .Find(""))
+        v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", "magnifyingglass", 16.0, 13.0, ui.FACE_REGULAR, ui.IconTint.Color { color: if s.query.len() > 0 { t.text } else { t.subtle } })
+        }
+        if s.query.len() > 0 {
+            v.row("clear", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                v.space()
+                v.stack("x", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+                    v.button_box("hit", "Clear the search", .Fill, .Fill, hit, .Find(""))
+                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); v.system_symbol("icon", "xmark", 14.0, 11.0, ui.FACE_REGULAR, ui.IconTint.Color { color: t.muted }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn name_box(f: ui.TextField, caret: bool, mut v: ui.View<Msg>) {
+    let t = look()
+    let style = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(if f.value.len() > 0 { t.text } else { t.subtle }), caret_ink: .Some(if caret { t.text } else { ui.Color.clear() }), pad: ui.Insets.xy(12.0, 9.0), ..groove(8.0) })
+    v.stack("name", ui.Box { h: .Fixed(36.0) }) { mut v =>
+        v.text_field("field", "A name to find it by", f, ui.FieldSpec { h: .Fill, style }, { move change => .Name(change) })
+    }
+}
+
+/// Asks for a clip's new name. Without one, it gets back the name Vial gave it.
+priv fn naming(f: ui.TextField, given: str, plain: str, on: bool, mut v: ui.View<Msg>) {
+    let empty = f.value.trim().len() == 0
+    let kind = if empty && given.len() == 0 { Kind.Off } else { Kind.Blood }
+    let caret = on
+    let note = if !empty { "The file is renamed too." } else if given.len() > 0 { "Without a name, it is called ${plain} again." } else { "Type a name to find it by." }
+    question(mut v, "Rename", .KeepName) { mut v =>
+        name_box(f, caret, mut v)
+        v.text("where", note, v.style(text_style(12.5, ui.FACE_REGULAR, look().muted)))
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "keep", "Cancel", .Glass, .KeepName)
+            button(mut v, "save", "Rename", kind, .NameNow)
+        }
+        v.key(.Enter, ui.Mods {}, .NameNow)
+    }
+}
+
+priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, move msg: Msg) {
     face_button(mut v, key, label, msg) { mut v => v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: look().text }) }
 }
 
 /// A button with one of Windows' icons.
-priv fn glyph_button(mut v: ui.View<Msg>, key: str, label: str, glyph: str, msg: Msg) {
+priv fn glyph_button(mut v: ui.View<Msg>, key: str, label: str, glyph: str, move msg: Msg) {
     face_button(mut v, key, label, msg) { mut v => v.text("glyph", glyph, v.style(text_style(16.0, ICONS, look().text))) }
 }
 
@@ -66,7 +131,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
     let n = s.targets().len()
     let path = s.items[m.index].path
     let chosen = s.selected.any({ p => p == path })
-    let rows: f32 = if n > 1 { 3.0 } else { 5.0 }
+    let rows: f32 = if n > 1 { 3.0 } else { 6.0 }
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
     v.stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
@@ -80,6 +145,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
                 edge(mut v, MENU_W)
                 if n == 1 { menu_row(mut v, "open", "Open", "play.fill", false, .Open(m.index)) }
                 menu_row(mut v, "select", if chosen { "Deselect" } else { "Select" }, "checkmark", false, .Toggle(m.index))
+                if n == 1 { menu_row(mut v, "rename", "Rename", "pencil", false, .Rename) }
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
                 menu_row(mut v, "delete", if n > 1 { "Delete ${n} files" } else { "Delete" }, "trash", true, .Delete)
@@ -88,7 +154,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger: bool, msg: Msg) {
+priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger: bool, move msg: Msg) {
     let t = look()
     let ink = if danger { warning() } else { t.text }
     v.stack(key, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
@@ -162,19 +228,59 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
         let good = r.running && !r.failed
         if s.page != .Clips {
             icon_button(mut v, "back", "Back to all clips", "arrow.left", .Go(.Clips))
-            v.text("title", if s.open is .Some(o) { o.item.source.clone() } else if s.page == .Builds { "Builds" } else { "Settings" }, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
-            if s.open is .Some(o) { v.text("when", facts(o.item, s), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
-            v.space()
+            if s.open is .Some(o) {
+                // The name takes the room there is, and what is known of the clip stays at its end.
+                v.row("name", ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 14.0, justify: .SpaceBetween }) { mut v =>
+                    clip_title(s, o, mut v)
+                    v.text("when", facts(o.item, s), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+                }
+            } else {
+                v.text("title", if s.page == .Builds { "Builds" } else { "Settings" }, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+                v.space()
+            }
         }
         // Next to a clip there is little room, and the good news can wait.
         if s.open.is_some() && good { if r.taping.is_some() { record_button(s, mut v) }; update_button(s, mut v); return }
         let says = if !r.running { "Vial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
         v.text("status", says, v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text })))
         if !r.running { button(mut v, "start", "Start Vial", .Blood, .Start) }
-        if s.page == .Clips { v.space() }
+        if s.page == .Clips { v.space(); if s.all.len() > 0 { search(s, mut v) } }
         update_button(s, mut v)
         if good && s.page == .Clips || r.taping.is_some() { record_button(s, mut v) }
         if s.page == .Clips { button(mut v, "settings", "Settings", .Glass, .Go(.Settings)) }
+    }
+}
+
+/// How far a clip's name is from the edge of its box.
+priv const TITLE_PAD: f32 = 9.0
+
+/// The open clip's name. It is outlined under the pointer, and pressing it lets it be typed over.
+priv fn clip_title(s: State, o: Opened, mut v: ui.View<Msg>) {
+    let t = look()
+    let font = ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+    let here = if s.naming is .Some(n) { n.here } else { false }
+    if here && s.naming is .Some(n) {
+        let style = v.style(ui.Style { font, color: .Some(if n.field.value.len() > 0 { t.text } else { t.subtle }), caret_ink: .Some(caret_ink(s)), pad: ui.Insets.xy(TITLE_PAD, 7.0), ..groove(7.0) })
+        v.stack("title", ui.Box { h: .Fixed(BUTTON_H) }) { mut v =>
+            v.text_field("field", o.item.source, n.field, ui.FieldSpec { h: .Fill, style }, { move change => .Name(change) })
+            v.on_key(.Enter, ui.Mods {}, .NameNow)
+            v.on_key(.Escape, ui.Mods {}, .KeepName)
+        }
+        return
+    }
+    let title = title_of(o.item)
+    v.stack("title", ui.Box { h: .Fixed(BUTTON_H), max_w: v.measure_text(title, font) + TITLE_PAD * 2.0 + 24.0 }) { mut v =>
+        let under = v.hover_within(v.scope_id())
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(ui.Color.clear())
+            hover_bg: .Some(rgb(0x221316, 1.0)), hover_border: .Some(rgb(0xffb8b0, 0.34))
+        })
+        v.button_box("hit", "Rename ${title}", .Fill, .Fill, hit, .Rename)
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(TITLE_PAD, 0.0) }) { mut v =>
+            v.decorative()
+            v.row("text", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("text", title, v.style(ui.Style { font, color: .Some(t.text) })) }
+            if under { v.system_symbol("pencil", "pencil", 16.0, 13.0, ui.FACE_REGULAR, ui.IconTint.Color { color: t.muted }) }
+        }
     }
 }
 
@@ -195,9 +301,10 @@ priv fn update_button(s: State, mut v: ui.View<Msg>) {
     button(mut v, "update", label, .Blood, .Update)
 }
 
-/// `Today, 10:42 PM, 57 MB, Mirage, 3 kills and 1 death`
+/// `Today, 10:42 PM, 57 MB, Mirage, 3 kills and 1 death`, after the game for a clip with a name of its own
 priv fn facts(item: Item, s: State) -> str {
     let out = "${when(item.saved, s)}, ${size_name(item.bytes)}"
+    if given_name(item.path, item.source).len() > 0 { out = "${item.source}, ${out}" }
     if item.place.len() > 0 { out = "${out}, ${item.place}" }
     let kills = clip.kills(item.marks)
     let deaths = clip.deaths(item.marks)
@@ -212,6 +319,7 @@ priv fn selection(s: State, mut v: ui.View<Msg>) {
     icon_button(mut v, "none", "Stop selecting", "xmark", .SelectNone)
     v.text("count", "${s.selected.len()} selected", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
     v.space()
+    search(s, mut v)
     if s.selected.len() < s.items.len() { button(mut v, "all", "Select all", .Glass, .SelectAll) }
     button(mut v, "copy", "Copy", .Glass, .Copy)
     button(mut v, "delete", "Delete", .Danger, .Delete)
@@ -283,9 +391,12 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
             }
         }
     }
+    // A name is typed above.
+    if s.naming.is_some() { return }
     let none = ui.Mods {}
     v.key(.Escape, none, .Go(.Clips))
     v.key(.Delete, none, .Delete)
+    v.key(ui.KeyIn.F { n: 2 }, none, .Rename)
     v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
     if o.item.video {
         v.key(.Space, none, .Play)
@@ -502,7 +613,7 @@ priv fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut
 }
 
 /// A switch with the sound's volume beside it.
-priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u32, toggle: Msg, change: |u32| -> Change) {
+priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u32, move toggle: Msg, change: |u32| -> Change) {
     let t = look()
     let beside = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 76.0, bottom: 0.0 } })
     v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
@@ -621,7 +732,7 @@ priv fn no_row(why: str, mut v: ui.View<Msg>) {
 }
 
 /// `here` when it is what runs now, or an earlier build of the same is.
-priv fn build_row(s: State, key: str, title: str, note: str, r: Release, here: bool, msg: Msg, mut v: ui.View<Msg>) {
+priv fn build_row(s: State, key: str, title: str, note: str, r: Release, here: bool, move msg: Msg, mut v: ui.View<Msg>) {
     let t = look()
     v.row(key, ui.Box { align: .Center, h: .Fixed(60.0), gap: 12.0, pad: ROW }) { mut v =>
         v.col("what", ui.Box { gap: 3.0 }) { mut v =>

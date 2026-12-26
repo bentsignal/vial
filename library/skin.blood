@@ -137,18 +137,20 @@ priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.Corn
 // ---- What can be pressed ----------------------------------------------------------------------
 
 /// `Blood` is for what matters most or is on; `Danger` for what deletes.
-@derive(Copy, Eq) pub enum Kind { Glass, Blood, Danger }
+/// `Off` is what cannot be done yet.
+@derive(Copy, Eq) pub enum Kind { Glass, Blood, Danger, Off }
 
 pub const BUTTON_H: f32 = 32.0
 priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
 
-pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) {
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, move msg: Msg) {
     let w = v.measure_text(label, button_font()) + 28.0
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
         let hit = v.style(ui.Style {
-            font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
-            ..if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
+            font: button_font(), color: .Some(if kind == .Danger { warning() } else if kind == .Off { look().subtle } else { look().text })
+            hover_color: .Some(if kind == .Off { look().subtle } else { rgb(0xffffff, 1.0) })
+            ..if kind == .Blood { over_blood(8.0) } else if kind == .Off { glass(8.0) } else { key_glass(8.0) }
         })
         v.button_box("hit", label, .Fill, .Fill, hit, msg)
     }
@@ -158,7 +160,7 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) {
 priv fn over_blood(radius: f32) -> ui.Style { ui.Style { radius, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xff8078, 0.09)), pressed_bg: .Some(rgb(0x20000a, 0.35)) } }
 
 /// The button that records: with a red bead, or full of blood while it does.
-pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) {
+pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, move msg: Msg) {
     if on { button(mut v, "record", label, .Blood, msg); return }
     let w = v.measure_text(label, button_font()) + 46.0
     v.stack("record", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
@@ -175,7 +177,7 @@ pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) {
 }
 
 /// A square button with a picture on it, which `face` draws.
-pub fn face_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg, face: |mut ui.View<Msg>| -> ()) {
+pub fn face_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
         v.button_box("hit", label, .Fill, .Fill, hit, msg)
@@ -209,7 +211,7 @@ priv const SWITCH_W: f32 = 44.0
 priv const SWITCH_H: f32 = 22.0
 
 /// A line with a switch at its end, which fills with blood when it is on.
-pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) {
+pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     // The blood and the bead keep step.
     let step = ui.Transition.Curve(ui.motion.SNAP.enter)
     v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
@@ -259,7 +261,7 @@ pub fn volume_bar(mut v: ui.View<Msg>, key: str, now: u32, w: f32, on: bool, cha
 }
 
 /// The keys of a hotkey, as a cap that stands on the pane.
-pub fn keycap(mut v: ui.View<Msg>, label: str, waiting: bool, msg: Msg) {
+pub fn keycap(mut v: ui.View<Msg>, label: str, waiting: bool, move msg: Msg) {
     let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
     let w = v.measure_text(label, font) + 24.0
     v.stack("keys", ui.Box { w: .Fixed(w), h: .Fixed(34.0) }) { mut v =>
@@ -290,10 +292,11 @@ pub fn edge(mut v: ui.View<Msg>, w: f32) { let _ = v.paint_rect(ui.PaintRect { a
 priv const QUESTION_W: f32 = 420.0
 
 /// Asks something over the page, which waits.
-pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) {
+@inline
+pub fn question(mut v: ui.View<Msg>, title: str, move no: Msg, body: |mut ui.View<Msg>| -> ()) {
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x050102, 0.72)) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
-        v.on_click(no)
+        v.on_click(no.clone())
         v.decorative()
         v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.col("panel", ui.Box { w: .Fixed(QUESTION_W), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>

@@ -1,0 +1,129 @@
+/// Finding clips and naming them. A search shows the clips that have every one of its words
+/// somewhere in what is known of them, at once with each key: it only looks through a line of words
+/// per clip, which is made when the clips are listed.
+namespace library
+
+priv const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+/// From Sunday, as 1970 began on a Thursday.
+priv const WEEKDAYS: [str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+
+/// A file's name without its folder or its ending.
+pub fn stem(path: str) -> str {
+    let from = path.len()
+    while from > 0 && path.byte(from - 1) != '\\' { from -= 1 }
+    let end = path.len()
+    let dot = end
+    while dot > from && path.byte(dot - 1) != '.' { dot -= 1 }
+    if dot > from + 1 { end = dot - 1 }
+    path[from..end].clone()
+}
+
+/// The name a clip was given, or empty while it has the one Vial gave it: the game's and when,
+/// `Game 2026-12-22 21.03.11`, perhaps with ` (2)` or ` trim` after it.
+pub fn given_name(path: str, source: str) -> str {
+    let name = stem(path)
+    let head = "${source} "
+    if !name.starts_with(head) || name.len() < head.len() + 19 { return name }
+    let stamp = name[head.len()..head.len() + 19]
+    for i in 0..19u64 {
+        let c = stamp.byte(i)
+        let ok = match i { 4 | 7 => c == '-', 10 => c == ' ', 13 | 16 => c == '.', _ => c >= '0' && c <= '9' }
+        if !ok { return name }
+    }
+    ""
+}
+
+/// What Vial calls a clip when it saves it, at `saved` nanoseconds since 1970, `zone` seconds from UTC.
+pub fn plain_name(source: str, saved: i64, zone: i64) -> str {
+    let d = std.time.at_offset(std.time.Timestamp { ns: day_of(saved, zone) * 86_400_000_000_000 }, 0).date
+    let s = (saved / 1_000_000_000 + zone) % 86_400
+    "${source} ${d.year}-${two(d.month.to_u64())}-${two(d.day.to_u64())} ${two((s / 3600).to_u64())}.${two((s / 60 % 60).to_u64())}.${two((s % 60).to_u64())}"
+}
+
+/// What a clip is called: the name it was given, or its game's.
+pub fn title_of(item: Item) -> str {
+    let given = given_name(item.path, item.source)
+    if given.len() > 0 { given } else { item.source.clone() }
+}
+
+/// What a clip can be found by, in small letters: its name, the game and the map, the day and the
+/// time, whether it is a clip or a screenshot, and what happened in it. `today` is a day since 1970.
+pub fn words_of(item: Item, zone: i64, today: i64) -> str {
+    let day = day_of(item.saved, zone)
+    let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
+    let month = d.month.to_u64()
+    let out = "${stem(item.path)} ${item.source} ${item.place} ${MONTHS[month - 1]} ${d.day.to_u64()} ${d.year} ${d.year}-${two(month)}-${two(d.day.to_u64())} ${WEEKDAYS[((day % 7 + 11) % 7).to_u64()]} ${time_name(item.saved, zone)}"
+    if day == today { out = "${out} today" } else if day == today - 1 { out = "${out} yesterday" }
+    out = "${out} ${initials(item.source)} ${if item.video { "clip video" } else { "screenshot picture" }}"
+    let kills = clip.kills(item.marks)
+    if kills > 0 { out = "${out} ${counted(kills, "kill")}" }
+    let deaths = clip.deaths(item.marks)
+    if deaths > 0 { out = "${out} ${counted(deaths, "death")}" }
+    if item.marks.any({ m => m.what == .Headshot }) { out = "${out} headshot" }
+    if item.marks.any({ m => m.what == .Assist }) { out = "${out} assist" }
+    if clip.own_marks(item.marks) > 0 { out = "${out} marker marked" }
+    std.text.ascii_lower_str(out)
+}
+
+/// `cs2` for `Counter-Strike 2`, as games are often called.
+priv fn initials(name: str) -> str {
+    let out = ""
+    let start = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+        if letter && start { out.push(name[i..i + 1]) }
+        start = !letter && c < 0x80
+    }
+    out
+}
+
+/// The words of a search, in small letters.
+pub fn terms_of(query: str) -> Vec<str> { [t.clone() for t in std.text.ascii_lower_str(query).split(" ") if t.len() > 0] }
+
+/// Whether every word of a search is in `words`. A number is only found whole, so that `dec 20`
+/// is not the 25th of a December in 2026.
+pub fn found(words: str, terms: [str]) -> bool {
+    for t in terms { if !has(words, t) { return false } }
+    true
+}
+
+priv fn has(words: str, t: str) -> bool {
+    for i in 0..t.len() { if !digit(t.byte(i)) { return words.contains(t) } }
+    let from: u64 = 0
+    loop {
+        let at = try { words.find_from(t, from)? } catch { std.NotFound {} => return false }
+        let end = at + t.len()
+        if (at == 0 || !digit(words.byte(at - 1))) && (end == words.len() || !digit(words.byte(end))) { return true }
+        from = at + 1
+    }
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+test "a clip's own name is told from the one Vial gave it" {
+    assert stem("C:\\V\\CS2\\CS2 2026-12-22 21.03.11.mp4") == "CS2 2026-12-22 21.03.11"
+    assert stem("C:\\V\\CS2\\Ace on Mirage.mp4") == "Ace on Mirage" && stem("C:\\V\\x\\v1.2 final.png") == "v1.2 final"
+    assert given_name("C:\\V\\CS2\\CS2 2026-12-22 21.03.11.mp4", "CS2") == ""
+    assert given_name("C:\\V\\CS2\\CS2 2026-12-22 21.03.11 (2).mp4", "CS2") == ""
+    assert given_name("C:\\V\\CS2\\CS2 2026-12-22 21.03.11 trim.mp4", "CS2") == ""
+    assert given_name("C:\\V\\CS2\\Ace on Mirage.mp4", "CS2") == "Ace on Mirage"
+    assert given_name("C:\\V\\CS2\\CS2 clutch.mp4", "CS2") == "CS2 clutch"
+    assert given_name("C:\\V\\CS2\\CS2 2026 was a good year.mp4", "CS2") == "CS2 2026 was a good year"
+    // 2026-12-24 22:42:05 UTC, seen an hour east.
+    assert plain_name("CS2", 1_798_152_125 * 1_000_000_000, 3600) == "CS2 2026-12-24 23.42.05"
+    assert given_name("C:\\V\\CS2\\${plain_name("CS2", 1_798_152_125 * 1_000_000_000, 3600)}.mp4", "CS2") == ""
+}
+
+test "a search finds clips by any of what is known of them" {
+    // 2026-12-24 22:42 UTC, a Thursday.
+    let saved: i64 = 1_798_152_120 * 1_000_000_000
+    let item = Item { path: "C:\\V\\Counter-Strike 2\\Ace on Mirage.mp4", source: "Counter-Strike 2", video: true, bytes: 1, saved, seconds: 30.0, marks: [clip.Mark { at: 0, what: .Kill }, clip.Mark { at: 1, what: .Headshot }], place: "de_mirage" }
+    let words = words_of(item, 0, day_of(saved, 0))
+    for q in ["ace", "MIRAGE counter", "cs2 ace", "dec 24", "december", "24", "2026", "12", "10", "2026-12-24", "thursday", "today", "10:42 pm", "kills", "headshot", "clip", "de_mirage"] {
+        assert found(words, terms_of(q))
+    }
+    for q in ["inferno", "screenshot", "yesterday", "death", "ace inferno", "dec 20", "23", "202"] { assert !found(words, terms_of(q)) }
+    assert found(words, terms_of("")) && found(words, terms_of("   "))
+    assert words_of(item, 0, day_of(saved, 0) + 1).contains("yesterday")
+}
