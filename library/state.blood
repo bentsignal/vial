@@ -7,7 +7,7 @@ namespace library
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter, Notify
+    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -29,7 +29,11 @@ pub enum Msg {
     Grab { y: f32 }
     Drag { y: f32 }
     Play
+    /// The bar was pressed here, as a part of the clip.
     Seek { at: f32 }
+    /// It is dragged here, or let go. Only a new place is gone to: going again to where the needle was
+    /// put would take it back by as long as the button was held.
+    Scrub { at: f32 }
     /// Plays from this second.
     Jump { at: f32 }
     /// How loud clips play here, in percent.
@@ -116,6 +120,8 @@ pub struct Opened {
     pub drawn: f64 = 0.0
     /// How far a cap's place is from where it is held.
     pub held: f32 = 0.0
+    /// Where on the bar it was last pressed or dragged to.
+    pub sought: f32 = -1.0
     pub from: f64 = 0.0
     pub to: f64
     pub broken: bool = false
@@ -178,8 +184,8 @@ pub struct State {
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
-    /// Whether the settings show every choice about quality.
-    pub custom: bool = false
+    /// The formats the graphics card can record in, H.264 first.
+    pub codecs: Vec<clip.Codec> = [.H264]
     /// The volume that `Mute` goes back to.
     pub loud: u32 = 100
     pub cuts: Vec<Cut> = []
@@ -418,7 +424,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
-        .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
@@ -461,10 +467,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Set(change) => {
             match change {
-                .Quality(v) => {
-                    s.custom = v > 2
-                    s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
-                }
+                .Quality(v) => s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom }, s.screen_h)
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => { s.settings.open_after = !s.settings.open_after; s.settings.open_after_asked = true }
                 .Notify => { s.settings.notify = !s.settings.notify; s.settings.notify_asked = true }
@@ -472,7 +475,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
                 .Mbps(v) => s.settings.mbps = v
-                .Hevc(v) => s.settings.hevc = v
+                .Codec(v) => s.settings.set_codec(v)
                 .Sound => s.settings.sound = !s.settings.sound
                 .Microphone => s.settings.microphone = !s.settings.microphone
                 .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
@@ -994,7 +997,8 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         let goto: Option<f64> = .None
         match msg {
             .Play => o.playing = !o.playing
-            .Seek(at) => goto = .Some(at.to_f64() * length)
+            .Seek(at) => { o.sought = at; goto = .Some(at.to_f64() * length) }
+            .Scrub(at) => if at != o.sought { o.sought = at; goto = .Some(at.to_f64() * length) }
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
             .Nudge(by) => goto = .Some(o.at + by.to_f64())
             .Hold(by) => o.held = by

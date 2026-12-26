@@ -5,12 +5,16 @@ namespace clip
 pub struct Settings {
     /// How much history to hold: the longest clip.
     pub seconds: u32 = 120
+    /// Low, Medium and High are 0 to 2; 3 is `Custom`, made of the three below.
+    pub quality: u32 = 2
     /// Lines of video, or 0 for the display's own size.
     pub height: u32 = 1080
     pub fps: u32 = 60
-    /// Megabits per second at most; still pictures use far less.
+    /// Megabits per second at most, or 0 to work it out; still pictures use far less.
     pub mbps: u32 = 15
     pub hevc: bool = false
+    /// Versions before AV1 read only `hevc`, so with this they record H.264.
+    pub av1: bool = false
     pub sound: bool = true
     pub microphone: bool = false
     /// Which microphone, as Windows identifies it; empty is Windows' default.
@@ -66,29 +70,84 @@ pub fn Settings.toggle_shown(mut s: Settings, what: What) {
     }
 }
 
-/// Settings that go well together, for those who would rather not choose each.
+/// Settings that go well together, for those who would rather not choose each. They follow the
+/// display: High is its own size, so it is never more than the display shows, nor less.
 @derive(Copy, Eq) pub enum Preset { Low, Medium, High, Custom }
 
-/// Lines, frames per second and megabits per second.
-priv const PRESETS: [(Preset, u32, u32, u32); 3] = [(.Low, 720, 60, 8), (.Medium, 1080, 60, 15), (.High, 1440, 60, 30)]
+/// How sharp each preset is: megabits per second for H.264 at 1080p and 60 fps. The others follow.
+priv const LOW: f64 = 14.0
+priv const MEDIUM: f64 = 15.0
+priv const HIGH: f64 = 22.0
 
-/// Which preset these settings are.
+/// What the encoder is asked for.
+@derive(Copy, Eq) pub struct Video { pub width: u32, pub height: u32, pub fps: u32, pub mbps: u32, pub codec: Codec }
+
 pub fn Settings.preset(s: Settings) -> Preset {
-    for p in PRESETS { if !s.hevc && s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { return p.0 } }
-    .Custom
+    match s.quality { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom }
 }
 
-/// Changes to a preset. `Custom` keeps everything as it is.
-pub fn Settings.use_preset(mut s: Settings, preset: Preset) {
-    for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3; s.hevc = false } }
+pub fn Settings.codec(s: Settings) -> Codec {
+    if s.av1 { .Av1 } else if s.hevc { .Hevc } else { .H264 }
+}
+
+pub fn Settings.set_codec(mut s: Settings, c: Codec) {
+    s.hevc = c == .Hevc
+    s.av1 = c == .Av1
+}
+
+/// Changes to a preset. `Custom` starts from what the preset was on this display, with the
+/// bitrate still worked out.
+pub fn Settings.use_preset(mut s: Settings, preset: Preset, display_h: u32) {
+    if preset == .Custom && s.preset() != .Custom {
+        let (lines, fps, _) = s.plan(display_h)
+        s.height = lines
+        s.fps = fps
+        s.mbps = 0
+    }
+    s.quality = match preset { .Low => 0, .Medium => 1, .High => 2, .Custom => 3 }
+}
+
+/// Lines (0 for the display's own), frames per second, and how sharp.
+priv fn Settings.plan(s: Settings, display_h: u32) -> (u32, u32, f64) {
+    match s.preset() {
+        .Low => (720, 60, LOW)
+        .Medium => (if display_h >= 2160 { 1440 } else { 1080 }, 60, MEDIUM)
+        .High => (0, 60, HIGH)
+        .Custom => (s.height, s.fps, HIGH)
+    }
+}
+
+/// What to record on a display of this size.
+pub fn Settings.video(s: Settings, display_w: u32, display_h: u32) -> Video {
+    let (lines, fps, sharp) = s.plan(display_h)
+    let (width, height) = fit(lines, display_w, display_h)
+    let codec = s.codec()
+    let mbps = if s.preset() == .Custom && s.mbps > 0 { s.mbps } else { bitrate(width, height, fps, codec, sharp) }
+    Video { width, height, fps, mbps, codec }
+}
+
+/// Megabits per second for a picture this large. Twice the pixels need less than twice the bits:
+/// more of them are alike. HEVC and AV1 need less for the same picture.
+pub fn bitrate(w: u32, h: u32, fps: u32, codec: Codec, sharp: f64) -> u32 {
+    let pixels = w.to_f64() * h.to_f64() * fps.to_f64() / (1920.0 * 1080.0 * 60.0)
+    let saving = match codec { .H264 => 1.0, .Hevc => 0.65, .Av1 => 0.55 }
+    std.num.clamp((sharp * pixels.pow(0.75) * saving).round().to_u32(), 2, 150)
 }
 
 /// Settings from `text`, with sane values whatever the file says.
 pub fn Settings.read(text: str) -> Settings {
     let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
+    // Before presets followed the display they were kept as their numbers, all H.264. Medium was where
+    // everyone started, but the file cannot tell that from a choice, so it stays Medium. Those
+    // versions wrote every field, so a file without them was never theirs.
+    if !text.contains("\"quality\":") && text.contains("\"mbps\":") {
+        s.quality = 3
+        for p in OLD_PRESETS { if !s.hevc && s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { s.quality = p.0 } }
+    }
+    s.quality = std.num.min(s.quality, 3)
     s.seconds = std.num.clamp(s.seconds, 10, 600)
     s.fps = std.num.clamp(s.fps, 15, 120)
-    s.mbps = std.num.clamp(s.mbps, 2, 150)
+    if s.mbps > 0 { s.mbps = std.num.clamp(s.mbps, 2, 150) }
     if s.height > 0 { s.height = std.num.clamp(s.height, 360, 2160) }
     s.clip_volume = std.num.min(s.clip_volume, 100)
     s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
@@ -98,21 +157,25 @@ pub fn Settings.read(text: str) -> Settings {
     move s
 }
 
-/// The encoded size for a display: `height` lines at the display's shape, never larger than it.
-pub fn Settings.size(s: Settings, display_w: u32, display_h: u32) -> (u32, u32) {
-    if display_w < 2 || display_h < 2 { return (1920, 1080) }
-    if s.height == 0 || s.height >= display_h { return (display_w & 0xffff_fffe, display_h & 0xffff_fffe) }
-    let w = (display_w.to_u64() * s.height.to_u64() / display_h.to_u64()).to_u32()
-    ((w + 1) & 0xffff_fffe, s.height & 0xffff_fffe)
+/// Low, Medium and High up to 0.1.3 as lines, frames per second and megabits per second, and the
+/// preset each is now.
+priv const OLD_PRESETS: [(u32, u32, u32, u32); 3] = [(0, 720, 60, 8), (1, 1080, 60, 15), (2, 1440, 60, 30)]
+
+/// The encoded size for a display: `lines` at the display's shape, never larger than it.
+priv fn fit(lines: u32, display_w: u32, display_h: u32) -> (u32, u32) {
+    if display_w < 2 || display_h < 2 { return fit(lines, 1920, 1080) }
+    if lines == 0 || lines >= display_h { return (display_w & 0xffff_fffe, display_h & 0xffff_fffe) }
+    let w = (display_w.to_u64() * lines.to_u64() / display_h.to_u64()).to_u32()
+    ((w + 1) & 0xffff_fffe, lines & 0xffff_fffe)
 }
 
 /// What a clip takes in a busy game, in megabytes, with sound. Encoders spend all they are given,
 /// whatever the resolution, frame rate or format; only small pictures cannot use a high quality.
 /// `CEILING`, in thousandths of a bit for each pixel, was measured with NVIDIA's encoder.
 pub fn Settings.megabytes(s: Settings, seconds: u32, display_w: u32, display_h: u32) -> u64 {
-    let (w, h) = s.size(display_w, display_h)
-    let most = w.to_u64() * h.to_u64() * s.fps.to_u64() * CEILING / 1_000_000
-    (std.num.min(s.mbps.to_u64() * 1000, most) + 192) * seconds.to_u64() / 8000
+    let v = s.video(display_w, display_h)
+    let most = v.width.to_u64() * v.height.to_u64() * v.fps.to_u64() * CEILING / 1_000_000
+    (std.num.min(v.mbps.to_u64() * 1000, most) + 192) * seconds.to_u64() / 8000
 }
 
 priv const CEILING: u64 = 2200
@@ -124,19 +187,52 @@ test "settings keep defaults for missing fields and refuse silly ones" {
     assert Settings.read(std.json.encode(s)) == s
 }
 
-test "presets are recognised and new installations start with the middle one" {
+test "new installations start at High, the display's own size" {
     let s = Settings {}
-    assert s.preset() == .Medium
+    assert s.preset() == .High && s.codec() == .H264
+    assert s.video(2560, 1440) == Video { width: 2560, height: 1440, fps: 60, mbps: 34, codec: .H264 }
+    assert s.video(1920, 1080).mbps == 22 && s.video(3840, 2160).mbps == 62
+    s.use_preset(.Medium, 2160)
+    assert s.video(3840, 2160).height == 1440 && s.video(2560, 1440).height == 1080 && s.video(1920, 1080).height == 1080
+    s.use_preset(.Low, 1080)
+    assert s.video(1920, 1080) == Video { width: 1280, height: 720, fps: 60, mbps: 8, codec: .H264 }
+}
+
+test "HEVC and AV1 need fewer bits for the same picture" {
+    let s = Settings {}
+    s.set_codec(.Hevc)
+    assert s.hevc && !s.av1 && s.video(2560, 1440).mbps == 22
+    s.set_codec(.Av1)
+    assert !s.hevc && s.av1 && s.codec() == .Av1 && s.video(2560, 1440).mbps == 19
+    assert Settings.read(std.json.encode(s)).codec() == .Av1
+}
+
+test "custom starts from the preset it was, and keeps what is chosen" {
+    let s = Settings {}
+    s.use_preset(.Custom, 1440)
+    assert s.preset() == .Custom && s.height == 0 && s.fps == 60 && s.mbps == 0
+    assert s.video(2560, 1440).mbps == 34
     s.fps = 120
-    assert s.preset() == .Custom
-    s.use_preset(.Custom)
+    s.mbps = 50
+    s.height = 1080
+    assert s.video(2560, 1440) == Video { width: 1920, height: 1080, fps: 120, mbps: 50, codec: .H264 }
+    s.use_preset(.Custom, 1440)
     assert s.fps == 120
-    s.use_preset(.High)
-    assert s.preset() == .High && s.height == 1440 && s.fps == 60 && s.mbps == 30
+    assert Settings.read(std.json.encode(s)) == s
+}
+
+test "settings from before presets followed the display keep their choice" {
+    assert Settings.read("{\"height\":720,\"mbps\":8}").preset() == .Low
+    assert Settings.read("{\"height\":1080,\"fps\":60,\"mbps\":15}").preset() == .Medium
+    assert Settings.read("{\"seconds\":60}").preset() == .High
+    let s = Settings.read("{\"height\":1440,\"mbps\":30,\"hevc\":true}")
+    assert s.preset() == .Custom && s.video(2560, 1440) == Video { width: 2560, height: 1440, fps: 60, mbps: 30, codec: .Hevc }
+    s.use_preset(.Medium, 1440)
+    assert Settings.read(std.json.encode(s)).preset() == .Medium
 }
 
 test "a clip's size follows the settings" {
-    let s = Settings { mbps: 20, height: 1080, fps: 60 }
+    let s = Settings { quality: 3, mbps: 20, height: 1080, fps: 60 }
     assert s.megabytes(60, 2560, 1440) == 151
     s.mbps = 80
     s.height = 720
@@ -173,8 +269,8 @@ test "Vial opens after a game until the user says no, and remembers it" {
 }
 
 test "sizes keep the display's shape" {
-    assert Settings { height: 1080 }.size(2560, 1440) == (1920, 1080)
-    assert Settings { height: 1080 }.size(3440, 1440) == (2580, 1080)
-    assert Settings { height: 0 }.size(2560, 1440) == (2560, 1440)
-    assert Settings { height: 1440 }.size(1920, 1080) == (1920, 1080)
+    assert fit(1080, 2560, 1440) == (1920, 1080)
+    assert fit(1080, 3440, 1440) == (2580, 1080)
+    assert fit(0, 2560, 1440) == (2560, 1440)
+    assert fit(1440, 1920, 1080) == (1920, 1080)
 }

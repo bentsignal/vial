@@ -78,8 +78,8 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
         let (video, audio) = r.covering(from)
         let m = clip.Movie { from, to: at }
         if r.video.blocks.front() is .Some(b) { m.from = std.num.max(from, b.start) }
-        let config = if r.format.hevc { clip.hevc_config(r.format.params) } else { clip.avc_config(r.format.params) }
-        m.streams.push(clip.Stream { media: .Video, width: r.format.width, height: r.format.height, hevc: r.format.hevc, config, chunks: chunks(r.video, video) })
+        let config = r.format.codec.config(r.format.params)
+        m.streams.push(clip.Stream { media: .Video, width: r.format.width, height: r.format.height, codec: r.format.codec, config, chunks: chunks(r.video, video) })
         if !r.audio.blocks.is_empty() { m.streams.push(clip.Stream { media: .Audio, config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) }) }
         move m
     }
@@ -123,7 +123,8 @@ priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str) 
     for p in order {
         let c = m.streams[p.stream].chunks[p.chunk]
         bytes.clear()
-        let there = if c.silent { bytes = clip.silence(c.samples.len()); true } else { s.ring.with { mut r => copy_block(if p.stream == 0 { r.video } else { r.audio }, c, mut bytes) } }
+        // Each track named on its own: choosing one in an expression would copy all of it.
+        let there = if c.silent { bytes = clip.silence(c.samples.len()); true } else if p.stream == 0 { s.ring.with { mut r => copy_block(r.video, c, mut bytes) } } else { s.ring.with { mut r => copy_block(r.audio, c, mut bytes) } }
         if !there { fail SaveError { why: "The recording restarted while the clip was being saved" } }
         std.sys.Fs.write_all(file, bytes)?
         // The game may need the disk too, and nobody waits for this.
