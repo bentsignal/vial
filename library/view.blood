@@ -381,12 +381,10 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
             }
             if room_w < 900.0 {
                 // The words of a trim need the room.
-                icon_button(mut v, "rename", "Rename", "pencil", .Rename)
                 icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy)
                 icon_button(mut v, "show", "Show in folder", "folder", .Reveal)
                 icon_button(mut v, "delete", "Delete", "trash", .Delete)
             } else {
-                button(mut v, "rename", "Rename", .Glass, .Rename)
                 button(mut v, "copy", "Copy", .Glass, .Copy)
                 button(mut v, "show", "Show in folder", .Glass, .Reveal)
                 button(mut v, "delete", "Delete", .Danger, .Delete)
