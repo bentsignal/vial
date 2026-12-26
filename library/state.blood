@@ -48,6 +48,8 @@ pub enum Msg {
     MarkTo
     Trim
     Copy
+    /// In a dev build, copies to the released Vial's clips.
+    ToStable
     Reveal
     /// Asks first.
     Delete
@@ -401,6 +403,11 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             let png: Vec<u8> = if !picture { [] } else { try { std.sys.Fs.read(targets[0])? } catch { std.sys.IoError { .. } => [] } }
             let copied = if targets.len() == 1 { "Copied" } else { "Copied ${targets.len()} files" }
             s.say(if win.copy_files(targets, png) { copied } else { "Windows would not let the clipboard go. Try again." })
+        }
+        .ToStable => if targets.len() > 0 && s.mine.is_some() {
+            d.add(.ToStable { paths: targets.clone() })
+            s.waiting += 1
+            s.say(if targets.len() == 1 { "Copying to stable" } else { "Copying ${targets.len()} files to stable" })
         }
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
         .Delete => {
@@ -771,6 +778,11 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         }
         .Builds { stable, found } => { s.no_builds = "There are no builds to try right now"; s.stable = stable; s.builds = found; s.dirty = true }
         .NoBuilds(why) => { s.no_builds = why; s.dirty = true }
+        .ToStable { copied, there, failed } => s.say(
+            if failed > 0 { if copied + there + failed == 1 { "Could not copy it to stable" } else { "Could not copy ${failed} of them to stable" } }
+            else if copied == 0 { if there == 1 { "It is in stable already" } else { "They are in stable already" } }
+            else if copied + there == 1 { "Copied to stable" } else { "Copied ${copied + there} files to stable" }
+        )
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }

@@ -131,7 +131,8 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
     let n = s.targets().len()
     let path = s.items[m.index].path
     let chosen = s.selected.any({ p => p == path })
-    let rows: f32 = if n > 1 { 3.0 } else { 6.0 }
+    let dev = s.mine.is_some()
+    let rows: f32 = (if n > 1 { 3.0 } else { 6.0 }) + (if dev { 1.0 } else { 0.0 })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
     v.stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
@@ -147,6 +148,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
                 menu_row(mut v, "select", if chosen { "Deselect" } else { "Select" }, "checkmark", false, .Toggle(m.index))
                 if n == 1 { menu_row(mut v, "rename", "Rename", "pencil", false, .Rename) }
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
+                if dev { menu_row(mut v, "stable", "Copy to stable", "tray", false, .ToStable) }
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
                 menu_row(mut v, "delete", if n > 1 { "Delete ${n} files" } else { "Delete" }, "trash", true, .Delete)
             }
@@ -292,7 +294,7 @@ priv fn record_button(s: State, mut v: ui.View<Msg>) {
 priv fn update_button(s: State, mut v: ui.View<Msg>) {
     if s.page == .Clips && s.tries_builds() {
         let again = s.made_again()
-        button(mut v, "builds", if again { "New build" } else if s.mine is .Some(m) { "Build ${build_name(m.pr)}" } else { "Builds" }, if again { .Blood } else { .Glass }, .Go(.Builds))
+        button(mut v, "builds", if again { "New build" } else if s.mine is .Some(m) { "Build: ${build_name(m.pr)}" } else { "Builds" }, if again { .Blood } else { .Glass }, .Go(.Builds))
     }
     // The page of builds shows how far one is.
     if s.mine.is_some() || s.page == .Builds { return }
@@ -322,6 +324,7 @@ priv fn selection(s: State, mut v: ui.View<Msg>) {
     search(s, mut v)
     if s.selected.len() < s.items.len() { button(mut v, "all", "Select all", .Glass, .SelectAll) }
     button(mut v, "copy", "Copy", .Glass, .Copy)
+    if s.mine.is_some() { button(mut v, "stable", "Copy to stable", .Glass, .ToStable) }
     button(mut v, "delete", "Delete", .Danger, .Delete)
 }
 
@@ -382,10 +385,12 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
             if room_w < 900.0 {
                 // The words of a trim need the room.
                 icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy)
+                if s.mine.is_some() { icon_button(mut v, "stable", "Copy to stable", "tray", .ToStable) }
                 icon_button(mut v, "show", "Show in folder", "folder", .Reveal)
                 icon_button(mut v, "delete", "Delete", "trash", .Delete)
             } else {
                 button(mut v, "copy", "Copy", .Glass, .Copy)
+                if s.mine.is_some() { button(mut v, "stable", "Copy to stable", .Glass, .ToStable) }
                 button(mut v, "show", "Show in folder", .Glass, .Reveal)
                 button(mut v, "delete", "Delete", .Danger, .Delete)
             }
@@ -709,12 +714,12 @@ priv fn builds(s: State, mut v: ui.View<Msg>) {
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
     let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
     v.scroll("builds", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
-        section(mut v, "stable", "Stable", "Your own settings and clips are here. Builds to try never touch them.") { mut v =>
+        section(mut v, "stable", "Stable", "") { mut v =>
             if s.stable is .Some(r) {
-                build_row(s, "stable", "Vial ${r.version}", "What everyone has", r, s.mine.is_none(), .Try(.None), mut v)
+                build_row(s, "stable", "Vial ${r.version}", "", r, s.mine.is_none(), .Try(.None), mut v)
             } else { no_row(s.no_builds, mut v) }
         }
-        section(mut v, "dev", "Builds to try", "Vial starts again as the one you pick, with your hotkeys and Stream Deck buttons. It begins with a copy of your settings and saves clips in a folder of its own.") { mut v =>
+        section(mut v, "dev", "Builds to try", "") { mut v =>
             if s.builds.len() == 0 { no_row(s.no_builds, mut v) }
             for b in s.builds {
                 let here = if s.mine is .Some(m) { m.pr == b.pr } else { false }
@@ -737,7 +742,7 @@ priv fn build_row(s: State, key: str, title: str, note: str, r: Release, here: b
     v.row(key, ui.Box { align: .Center, h: .Fixed(60.0), gap: 12.0, pad: ROW }) { mut v =>
         v.col("what", ui.Box { gap: 3.0 }) { mut v =>
             v.text("title", title, v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
-            v.text("note", note, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+            if note.len() > 0 { v.text("note", note, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
         }
         let coming = s.updating && if s.release is .Some(new) { new.version == r.version } else { false }
         if coming { v.text("coming", "${s.fetched * 100 / std.num.max(r.bytes, 1)}%", v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) }
