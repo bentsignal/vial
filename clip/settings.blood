@@ -130,8 +130,9 @@ pub fn bitrate(w: u32, h: u32, fps: u32, codec: Codec, sharp: f64) -> u32 {
 pub fn Settings.read(text: str) -> Settings {
     let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
     // Before presets followed the display they were kept as their numbers, all H.264. Medium was where
-    // everyone started, but the file cannot tell that from a choice, so it stays Medium.
-    if !text.contains("\"quality\":") {
+    // everyone started, but the file cannot tell that from a choice, so it stays Medium. Those
+    // versions wrote every field, so a file without them was never theirs.
+    if !text.contains("\"quality\":") && text.contains("\"mbps\":") {
         s.quality = 3
         for p in OLD_PRESETS { if !s.hevc && s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { s.quality = p.0 } }
     }
