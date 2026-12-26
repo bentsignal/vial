@@ -200,6 +200,14 @@ pub struct State {
     pub today: i64 = 0
     pub notice: str = ""
     pub notice_until: i64 = 0
+    /// The button the pointer rests on, and since when. Its words show after a while, where the
+    /// pointer was then, until it leaves or something is pressed.
+    pub tip_on: Tip = .Nothing
+    pub tip_since: i64 = 0
+    pub tip: Tip = .Nothing
+    pub tip_x: f32 = 0.0
+    pub tip_y: f32 = 0.0
+    pub tip_pressed: bool = false
     pub version: str = ""
     pub release: Option<Release> = .None
     /// Which dev build this is, if it is one.
@@ -362,6 +370,8 @@ priv fn State.moved(mut s: State, old: str, new: str) {
 pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
+    s.tip = .Nothing
+    s.tip_pressed = true
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
         .Filter => s.filtering = !s.filtering
@@ -655,7 +665,30 @@ pub fn State.patience(s: State) -> u64 {
     // Until the caret blinks.
     if s.in_field() { return std.num.max(((BLINK - (s.now - s.blink_at) % BLINK) * 1000 / clip.SECOND).to_u64(), 1) }
     if s.pictures { return 15 }
+    if s.tip_waits() { return 50 }
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
+}
+
+/// How long the pointer rests on a button before its words show.
+priv const TIP_WAIT: i64 = clip.SECOND * 3 / 5
+
+priv fn State.tip_waits(s: State) -> bool { s.tip_on != .Nothing && s.tip == .Nothing && !s.tip_pressed }
+
+/// Shows the words of the button the pointer rests on, or stops.
+priv fn State.tips(mut s: State) needs { win.Os } {
+    let on = s.seen.tip
+    if on != s.tip_on {
+        s.tip_on = on
+        s.tip_since = s.now
+        s.tip_pressed = false
+        if s.tip != .Nothing { s.tip = .Nothing; s.dirty = true }
+    } else if s.tip_waits() && s.now - s.tip_since > TIP_WAIT {
+        s.tip = on
+        let (x, y) = pointer(s.window)
+        s.tip_x = x
+        s.tip_y = y
+        s.dirty = true
+    }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
@@ -667,6 +700,7 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
     s.choose()
     let caret = !s.in_field() || (s.now - s.blink_at) / BLINK % 2 == 0
     if caret != s.caret { s.caret = caret; s.dirty = true }
+    s.tips()
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now
