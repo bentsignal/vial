@@ -84,7 +84,7 @@ priv fn tipped(mut v: ui.View<Msg>, key: str, tip: Tip, body: |mut ui.View<Msg>|
 /// What a button does, under the pointer that rests on it.
 priv fn tooltip(s: State, mut v: ui.View<Msg>) {
     let t = look()
-    let text = match s.tip { .Copy => "Copy to the clipboard, to paste anywhere", .Stable => "Add a copy to the clips of stable Vial", .Nothing => "" }
+    let text = match s.tip { .Copy => "Copy to clipboard", .Stable => "Add a copy to the clips of stable Vial", .Nothing => "" }
     let w = v.measure_text(text, ui.Font.sized(12.5, ui.FACE_REGULAR)) + 24.0
     let h: f32 = 30.0
     let (x, y) = (s.tip_x, s.tip_y)
