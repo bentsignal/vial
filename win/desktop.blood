@@ -58,6 +58,16 @@ pub fn monitor_rect(monitor: u64) -> [i32; 4] needs { Os, std.Unsafe } {
     r
 }
 
+/// `[left, top, right, bottom]` of what a display leaves free of the taskbar.
+pub fn work_rect(monitor: u64) -> [i32; 4] needs { Os, std.Unsafe } {
+    let info = zalloc(SIZEOF_MONITORINFOEXW)
+    wr32(info, 0, 40)
+    let r: [i32; 4] = [0, 0, 1920, 1040]
+    if Api.monitor_info(monitor, info) != 0 { for i in 0..4u64 { r[i] = rd32(info, 20 + i * 4).to_i32() } }
+    Api.mem_free(info)
+    r
+}
+
 /// Whether `hwnd` covers its whole display and has no title bar.
 priv fn fills_display(hwnd: u64, monitor: u64) -> bool needs { Os, std.Unsafe } {
     // WS_CAPTION

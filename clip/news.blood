@@ -1,0 +1,30 @@
+/// What the recorder tells the library to show in the corner of the screen when something is saved
+/// outside a game, as one piece of text: on its command line, or passed on to the one already showing.
+namespace clip
+
+@derive(Copy, Eq) pub enum Saved { Clip, Recording, Screenshot }
+
+/// What was saved, and where.
+@derive(Eq) pub struct News { pub what: Saved, pub path: str }
+
+/// `clip C:\Videos\Vial\Desktop\a.mp4`: what, and the path, which may have spaces.
+pub fn News.text(n: News) -> str {
+    let what = match n.what { .Clip => "clip", .Recording => "recording", .Screenshot => "screenshot" }
+    "${what} ${n.path}"
+}
+
+pub fn News.read(text: str) -> Option<News> {
+    let first = try { text.find(" ")? } catch { std.NotFound { .. } => return .None }
+    let what = match text[0..first] { "clip" => Saved.Clip, "recording" => Saved.Recording, "screenshot" => Saved.Screenshot, _ => return .None }
+    if first + 1 >= text.len() { return .None }
+    .Some(News { what, path: text[first + 1..text.len()].clone() })
+}
+
+test "what to tell comes through as it went in" {
+    let n = News { what: .Recording, path: "C:\\Videos\\Vial\\Tom & Jerry\\Vial 1.mp4" }
+    assert n.text() == "recording C:\\Videos\\Vial\\Tom & Jerry\\Vial 1.mp4"
+    assert News.read(n.text()) == .Some(n)
+    let s = News { what: .Screenshot, path: "D:\\a.png" }
+    assert News.read(s.text()) == .Some(s)
+    assert News.read("") == .None && News.read("clip") == .None && News.read("clip ") == .None && News.read("film C:\\a.mp4") == .None
+}

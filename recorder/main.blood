@@ -68,9 +68,12 @@ pub fn set_autostart(on: bool) needs { win.Os } {
 priv fn open_library(args: str) needs { win.Os } {
     // The user is at this program; let the window it opens come to the front.
     let _ = win.Api.allow_foreground(0xffff_ffff)
+    win.open_path(library_path(), args)
+}
+
+pub fn library_path() -> str needs { win.Os } {
     let me = win.program_path()
-    let dir = me[0..me.len() - clip.program(me).len() - 4].clone()
-    win.open_path("${dir}VialLibrary.exe", args)
+    "${me[0..me.len() - clip.program(me).len() - 4]}VialLibrary.exe"
 }
 
 /// Vial needs little of the processor, but at the right moment: a game that uses all of it must not

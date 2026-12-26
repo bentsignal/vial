@@ -22,7 +22,7 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { s.page.set_text(.Error, "Could not make a PNG"); "" }
                 std.sys.IoError { .. } => { s.page.set_text(.Error, "Could not write to ${folder(s)}"); "" }
             }
-            if saved.len() > 0 { announce(s, saved) }
+            if saved.len() > 0 { announce(s, saved, if std.text.ascii_lower_str(saved).ends_with(".png") { .Screenshot } else { .Clip }) }
             // The result goes first: whoever waits looks at the request number.
             s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
             s.page.set(.Request, id)

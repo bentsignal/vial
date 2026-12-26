@@ -43,13 +43,18 @@ pub struct Shared {
     pub sound_wake: u64
 }
 
-/// Tells everyone who looks that a new file is there.
-pub fn announce(s: Shared, path: str) needs { std.Unsafe } {
+/// Tells everyone who looks that a new file is there, and the user too when it was not saved in a game:
+/// the library shows a notice in the corner of the screen, which opens it when clicked. Over a game
+/// there is none, since it would be in the way.
+pub fn announce(s: Shared, path: str, what: clip.Saved) needs { win.Os, std.Unsafe } {
     // More than one task saves.
-    s.control.with { mut c =>
+    let tell = s.control.with { mut c =>
         s.page.set_text(.File, path)
         s.page.set(.Saved, s.page.get(.Saved) + 1)
+        c.game == 0 && c.settings.notify
     }
+    // Not from the task that answers presses: starting a program can take a moment.
+    if tell { win.open_path(library_path(), "--tell \"${clip.News { what, path: path.clone() }.text()}\"") }
 }
 
 pub fn quitting(s: Shared) -> bool { s.control.with { mut c => c.quit } }

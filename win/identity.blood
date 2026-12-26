@@ -35,6 +35,18 @@ pub fn load_settings() -> clip.Settings needs { Os, std.Unsafe, std.sys.Fs } {
     move s
 }
 
+/// Writes the settings. False when that failed.
+pub fn save_settings(s: clip.Settings) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
+    let path = settings_path()
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        let bytes: Vec<u8> = []
+        bytes.push_str(std.json.encode(s))
+        std.sys.Fs.write(path, bytes)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
 priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
 }

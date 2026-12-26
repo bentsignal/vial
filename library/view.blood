@@ -27,6 +27,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
         if s.filtering { filter(s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
         if s.naming is .Some(n) { if !n.here { naming(n.field, n.given, n.plain, s.caret, mut v) } }
+        if s.asking { ask_after_games(mut v) } else if s.asking_news { ask_news(mut v) }
         if s.notice.len() > 0 { notice(s.notice, mut v) }
         if s.tip != .Nothing { tooltip(s, mut v) }
     }
@@ -152,6 +153,35 @@ priv fn confirm(s: State, mut v: ui.View<Msg>) {
             button(mut v, "delete", "Delete", .Danger, .DeleteNow)
         }
         v.key(.Enter, ui.Mods {}, .DeleteNow)
+    }
+}
+
+/// The first time Vial opens after a game, whether it should each time.
+priv fn ask_after_games(mut v: ui.View<Msg>) {
+    let t = look()
+    question(mut v, "Open Vial when you close a game?", .Later) { mut v =>
+        v.text("why", "You saved clips while you played, so Vial opened to show them. Should it do this every time?", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.text("later", "You can change this anytime in Settings.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "no", "Don't open again", .Glass, .OpenAfterGames(false))
+            button(mut v, "yes", "Yes, every time", .Blood, .OpenAfterGames(true))
+        }
+        v.key(.Enter, ui.Mods {}, .OpenAfterGames(true))
+    }
+}
+
+/// The first time a notice is clicked, whether to keep showing them.
+priv fn ask_news(mut v: ui.View<Msg>) {
+    let t = look()
+    question(mut v, "Keep showing notifications?", .Later) { mut v =>
+        v.text("why", "Each time you save a clip, recording or screenshot outside a game, Vial shows you a notification so that you can open it right away.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "no", "Don't show them again", .Glass, .Notifications(false))
+            button(mut v, "yes", "Keep showing them", .Blood, .Notifications(true))
+        }
+        v.key(.Enter, ui.Mods {}, .Notifications(true))
     }
 }
 
@@ -762,6 +792,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         }
         section(mut v, "files", "Files", "") { mut v =>
             files_row(s, mut v)
+            switch(mut v, "notify", "Show a notification when you save something outside a game", c.notify, .Set(.Notify))
             switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
         }
         section(mut v, "about", "About", "") { mut v =>

@@ -1,0 +1,124 @@
+/// The notice in the corner of the screen when something was saved outside a game, as
+/// `VialLibrary.exe --tell "<what> <ask> <path>"` (`clip.News`). A click shows it in the window. It is
+/// gone after a few seconds, unless the pointer is on it, and is never in a recording.
+namespace library
+
+priv const NEWS_TITLE: str = "Vial saved"
+priv const NEWS_W: f32 = 340.0
+/// How long a notice stays.
+priv const NEWS_STAYS: i64 = 6 * clip.SECOND
+
+struct Told {
+    news: clip.News
+    since: i64 = 0
+    hwnd: u64 = 0
+    done: bool = false
+    messages: Vec<Msg> = []
+}
+
+/// Shows `first`, or hands it to the notice that is already there.
+pub fn tell(first: clip.News) -> u8 needs { win.Os, Wheel, std.Unsafe, ui.WindowHost } {
+    // The handle lasts until the process ends.
+    let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialNews").view_of())
+    if win.Api.last_error() == 183 {
+        let there = win.window_titled("BloodUiWindowClass", NEWS_TITLE)
+        if there != 0 { ask_to_open(there, first.text()); return 0 }
+    }
+    // The shell, which starts the window, wants a single-threaded apartment.
+    let _ = win.Api.co_initialize(0, 2)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let t = Told { news: first.clone(), since: win.now() }
+    // Often enough to see the pointer; nothing is drawn again unless something changed.
+    r.set_idle_wait_ms(200)
+    while !t.done {
+        let on = r.next(mut t, { t, mut sh => sh.window_with(ui.app.MAIN, NEWS_TITLE, news_spec(t)) }, { _, t, mut v => draw_news(t, mut v) }, { mut t, move msg, mut _cmds => t.messages.push(msg) })
+        if !on { break }
+        let now = win.now()
+        if t.hwnd == 0 {
+            // It is made hidden, and shown once it is in its place.
+            t.hwnd = win.window_titled("BloodUiWindowClass", NEWS_TITLE)
+            if t.hwnd != 0 {
+                watch_mouse(t.hwnd)
+                // DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND
+                let round: u32 = 2
+                let _ = win.Api.window_attribute(t.hwnd, 33, mut round, 4)
+                t.since = now
+                r.invalidate(ui.app.MAIN)
+            }
+        }
+        if t.hwnd != 0 { place(t.hwnd) }
+        for m in std.mem.take(mut t.messages) { t.on(m); r.invalidate(ui.app.MAIN) }
+        let more = asked_to_open(t.hwnd)
+        if more.len() > 0 { if clip.News.read(more) is .Some(n) { t.news = n; t.since = now; r.invalidate(ui.app.MAIN) } }
+        if pointed_at(t.hwnd) { t.since = now }
+        if now - t.since > NEWS_STAYS { break }
+    }
+    0
+}
+
+priv fn news_spec(t: Told) -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: NEWS_W, h: 82.0 }, visible: t.hwnd != 0 }, screen_share_private: true }
+}
+
+priv fn Told.on(mut t: Told, m: Msg) needs { win.Os, std.Unsafe } {
+    match m {
+        // The window asks the first time whether to keep showing these.
+        .Watch => {
+            let _ = win.Api.allow_foreground(0xffff_ffff)
+            win.open_path(win.program_path(), "--open \"${t.news.path}\"")
+            t.done = true
+        }
+        .Dismiss => t.done = true
+        _ => {}
+    }
+}
+
+/// Puts the notice in the corner above the taskbar, where Windows puts its own.
+priv fn place(hwnd: u64) needs { win.Os, std.Unsafe } {
+    let work = win.work_rect(win.primary_monitor())
+    let r: [i32; 4] = [0, 0, 0, 0]
+    if win.Api.window_rect(hwnd, mut r) == 0 { return }
+    let gap = (12 * std.num.max(win.Api.window_dpi(hwnd), 96) / 96).to_i32()
+    let x = work[2] - (r[2] - r[0]) - gap
+    let y = work[3] - (r[3] - r[1]) - gap
+    // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    if r[0] != x || r[1] != y { let _ = win.Api.place_window(hwnd, 0, x, y, 0, 0, 0x15) }
+}
+
+priv fn pointed_at(hwnd: u64) -> bool needs { win.Os } {
+    if hwnd == 0 { return false }
+    let p: [i32; 2] = [0, 0]
+    let r: [i32; 4] = [0, 0, 0, 0]
+    win.Api.cursor_pos(mut p) != 0 && win.Api.window_rect(hwnd, mut r) != 0 && p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]
+}
+
+priv fn draw_news(t: Told, mut v: ui.View<Msg>) {
+    let look = look()
+    let (title, text) = match t.news.what {
+        .Clip => ("Clip saved", "Click to watch it."),
+        .Recording => ("Recording saved", "Click to watch it."),
+        .Screenshot => ("Screenshot saved", "Click to see it."),
+    }
+    let card = v.style(ui.Style { bg: .Some(rgb(0x22161a, 1.0)), border_w: 1.0, border: .Some(rgb(0x523439, 1.0)) })
+    v.stack("news", ui.Box { h: .Fill, style: card }) { mut v =>
+        edge(mut v, NEWS_W)
+        let open = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xffd8d2, 0.04)), pressed_bg: .Some(rgb(0x000000, 0.2)) })
+        v.button_box("open", text, .Fill, .Fill, open, .Watch)
+        v.col("face", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 16.0, top: 10.0, right: 10.0, bottom: 12.0 } }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.stack("bead", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0) }) { mut v =>
+                    v.decorative()
+                    v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, gradient: .Some(ui.Gradient { from: rgb(0xff7068, 1.0), to: rgb(0xa80c1a, 1.0), vertical: true }) }) })
+                }
+                v.text("title", title, v.style(text_style(14.0, ui.FACE_SEMIBOLD, look.text)))
+                v.space()
+                icon_button(mut v, "close", "Close", "xmark", .Dismiss)
+            }
+            v.row("text", ui.Box { pad: ui.Insets { left: 19.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.text("text", text, v.style(text_style(13.0, ui.FACE_REGULAR, look.muted)))
+            }
+        }
+    }
+}

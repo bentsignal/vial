@@ -30,6 +30,8 @@ This repository is public. Keep names, machine paths and keys out of it.
   HEVC and AV1 are offered only when the graphics card can encode them (`win.encodable`).
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - Deleting asks first and goes to the recycle bin.
+- What Vial does by itself asks the first time, with one click to stop it, and a no is kept for good: opening
+  after a game (`open_after_asked`) and the notifications (`notify_asked`).
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
 - Look: dark, near-black red. In the window, dark glass, and blood in what is on or matters most. Glow stays small
   and only on those: wide halos band and look cheap. Nothing moves by itself, so an idle window is not redrawn.
@@ -49,6 +51,13 @@ From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to s
 
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
+
+Once the user turns it on (it is off at first), saving outside a game shows a notice in the corner of the screen
+for a few seconds, and a click opens what was saved in the window, which the first time asks whether to keep
+showing them. It is Vial's own, not one of Windows' notifications, so that it looks like Vial, works whatever
+Windows' notification settings are, and is kept out of recordings. The recorder starts `VialLibrary.exe --tell
+"clip <path>"` (`clip/news.blood`, `library/news.blood`), which hands it to the notice that is already up, if there
+is one. Try it by running that.
 
 Kills and deaths come from Counter-Strike's Game State Integration: the recorder puts
 `gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1 port 47625
