@@ -15,7 +15,12 @@ namespace library
     /// How far down the list goes, and how tall the window's part of it is.
     pub most: f32 = 0.0
     pub tall: f32 = 1.0
+    /// The button with words about it that the pointer is on.
+    pub tip: Tip = .Nothing
 }
+
+/// Buttons whose names alone could be mistaken for each other.
+@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable }
 
 /// The header above the list.
 priv const TOP: f32 = 60.0

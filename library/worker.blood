@@ -11,6 +11,8 @@ pub enum Job {
     Fetch { release: Release }
     /// See which builds one can change to.
     Builds
+    /// Copies clips from a dev build to the released Vial's.
+    ToStable { paths: Vec<str> }
 }
 
 pub enum Done {
@@ -22,6 +24,8 @@ pub enum Done {
     Fetched { package: str }
     Builds { stable: Option<Release>, found: Vec<Build> }
     NoBuilds { why: str }
+    /// How many were copied, and how many of them were there already.
+    ToStable { copied: u64, there: u64, failed: u64 }
     Failed { why: str }
 }
 
@@ -128,6 +132,14 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
         .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
+        }
+        .ToStable(paths) => {
+            let to = win.stable_clips_folder()
+            let (copied, there, failed) = (0u64, 0u64, 0u64)
+            for p in paths {
+                match to_stable(p, to) { .Copied => copied += 1, .There => there += 1, .Failed => failed += 1 }
+            }
+            .ToStable { copied, there, failed }
         }
         .Builds => try { let (stable, found) = list_builds()?; Done.Builds { stable, found } } catch { win.Error { what, .. } => .NoBuilds("Could not ${what}") }
         .Fetch(release) => try {

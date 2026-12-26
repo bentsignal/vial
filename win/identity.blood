@@ -45,6 +45,15 @@ pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
     let _ = try { std.sys.Fs.remove(settings_of(true))?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// Where the released Vial keeps its clips, for a dev build to copy some there.
+pub fn stable_clips_folder() -> str needs { Os, std.Unsafe, std.sys.Fs } {
+    let s = clip.Settings.read(text_of(settings_of(false)) ?? "{}")
+    if s.folder.len() > 0 { s.folder.clone() } else { "${known_folder(FOLDER_VIDEOS)}\\Vial" }
+}
+
+/// Copies a file, keeping when it was saved. Not over another.
+pub fn copy_file(from: str, to: str) -> bool needs { Os } { Api.copy_file(wide(from).view_of(), wide(to).view_of(), 1) != 0 }
+
 /// Where clips go when the user picked no folder.
 pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}" }
 

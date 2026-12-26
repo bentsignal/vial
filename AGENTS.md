@@ -75,8 +75,8 @@ files are in one GitHub prerelease, `dev`, with the list `dev.json`, which keeps
 seeing them.
 
 A dev build has `dev.json` beside its programs, and because of it keeps settings in `%APPDATA%\Vial Dev` and clips in
-`Videos\Vial Dev` (`win/identity.blood`). **It must never write to the released Vial's.** It starts with a copy of
-its settings.
+`Videos\Vial Dev` (`win/identity.blood`). **It must never write to the released Vial's**, but for "Copy to stable",
+which adds the clips the user picks to its folder and changes nothing there. It starts with a copy of its settings.
 
 ## Trying it out
 
