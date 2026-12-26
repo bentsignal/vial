@@ -5,14 +5,11 @@ namespace library
 
 priv const NEWS_TITLE: str = "Vial saved"
 priv const NEWS_W: f32 = 340.0
-/// How long a notice stays, and the one that says there will be no more.
+/// How long a notice stays.
 priv const NEWS_STAYS: i64 = 6 * clip.SECOND
-priv const OFF_STAYS: i64 = 4 * clip.SECOND
 
 struct Told {
     news: clip.News
-    /// The user just said no more: it says that it heard.
-    off: bool = false
     since: i64 = 0
     hwnd: u64 = 0
     done: bool = false
@@ -20,7 +17,7 @@ struct Told {
 }
 
 /// Shows `first`, or hands it to the notice that is already there.
-pub fn tell(first: clip.News) -> u8 needs { win.Os, Wheel, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+pub fn tell(first: clip.News) -> u8 needs { win.Os, Wheel, std.Unsafe, ui.WindowHost } {
     // The handle lasts until the process ends.
     let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialNews").view_of())
     if win.Api.last_error() == 183 {
@@ -53,46 +50,28 @@ pub fn tell(first: clip.News) -> u8 needs { win.Os, Wheel, std.Unsafe, std.sys.F
         if t.hwnd != 0 { place(t.hwnd) }
         for m in std.mem.take(mut t.messages) { t.on(m); r.invalidate(ui.app.MAIN) }
         let more = asked_to_open(t.hwnd)
-        if more.len() > 0 { if clip.News.read(more) is .Some(n) { t.news = n; t.off = false; t.since = now; r.invalidate(ui.app.MAIN) } }
+        if more.len() > 0 { if clip.News.read(more) is .Some(n) { t.news = n; t.since = now; r.invalidate(ui.app.MAIN) } }
         if pointed_at(t.hwnd) { t.since = now }
-        if now - t.since > if t.off { OFF_STAYS } else { NEWS_STAYS } { break }
+        if now - t.since > NEWS_STAYS { break }
     }
     0
 }
 
 priv fn news_spec(t: Told) -> ui.app.WindowSpec {
-    let h: f32 = if t.news.ask && !t.off { 124.0 } else { 82.0 }
-    ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: NEWS_W, h }, visible: t.hwnd != 0 }, screen_share_private: true }
+    ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: NEWS_W, h: 82.0 }, visible: t.hwnd != 0 }, screen_share_private: true }
 }
 
-priv fn Told.on(mut t: Told, m: Msg) needs { win.Os, std.Unsafe, std.sys.Fs } {
+priv fn Told.on(mut t: Told, m: Msg) needs { win.Os, std.Unsafe } {
     match m {
+        // The window asks the first time whether to keep showing these.
         .Watch => {
-            if t.off { t.done = true; return }
-            // Clicking one answers the question too: the user wants them.
-            if t.news.ask { change_settings({ mut s => s.notify_asked = true }) }
             let _ = win.Api.allow_foreground(0xffff_ffff)
             win.open_path(win.program_path(), "--open \"${t.news.path}\"")
             t.done = true
         }
         .Dismiss => t.done = true
-        .NoMoreNews => {
-            change_settings({ mut s => s.notify = false; s.notify_asked = true })
-            t.off = true
-            t.since = win.now()
-        }
         _ => {}
     }
-}
-
-/// Changes the settings file, and tells the recorder and the window to read it again.
-priv fn change_settings(f: |mut clip.Settings| -> ()) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let s = win.load_settings()
-    f(mut s)
-    if !win.save_settings(s) { return }
-    let _ = win.ask(win.ASK_RELOAD, 0, 0)
-    let window = win.window_titled("BloodUiWindowClass", TITLE)
-    if window != 0 { let _ = win.Api.set_prop(window, win.wide(RELOAD).view_of(), 1) }
 }
 
 /// Puts the notice in the corner above the taskbar, where Windows puts its own.
@@ -116,18 +95,16 @@ priv fn pointed_at(hwnd: u64) -> bool needs { win.Os } {
 
 priv fn draw_news(t: Told, mut v: ui.View<Msg>) {
     let look = look()
-    let (title, text) = if t.off { ("Notifications are off", "You can turn them back on in Settings.") } else {
-        match t.news.what {
-            .Clip => ("Clip saved", "Click to watch it."),
-            .Recording => ("Recording saved", "Click to watch it."),
-            .Screenshot => ("Screenshot saved", "Click to see it."),
-        }
+    let (title, text) = match t.news.what {
+        .Clip => ("Clip saved", "Click to watch it."),
+        .Recording => ("Recording saved", "Click to watch it."),
+        .Screenshot => ("Screenshot saved", "Click to see it."),
     }
     let card = v.style(ui.Style { bg: .Some(rgb(0x22161a, 1.0)), border_w: 1.0, border: .Some(rgb(0x523439, 1.0)) })
     v.stack("news", ui.Box { h: .Fill, style: card }) { mut v =>
         edge(mut v, NEWS_W)
         let open = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xffd8d2, 0.04)), pressed_bg: .Some(rgb(0x000000, 0.2)) })
-        v.button_box("open", if t.off { "Close" } else { text }, .Fill, .Fill, open, if t.off { .Dismiss } else { .Watch })
+        v.button_box("open", text, .Fill, .Fill, open, .Watch)
         v.col("face", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 16.0, top: 10.0, right: 10.0, bottom: 12.0 } }) { mut v =>
             v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
                 v.stack("bead", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0) }) { mut v =>
@@ -141,12 +118,6 @@ priv fn draw_news(t: Told, mut v: ui.View<Msg>) {
             v.row("text", ui.Box { pad: ui.Insets { left: 19.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.decorative()
                 v.text("text", text, v.style(text_style(13.0, ui.FACE_REGULAR, look.muted)))
-            }
-            if t.news.ask && !t.off {
-                v.row("answers", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 6.0, bottom: 0.0 } }) { mut v =>
-                    v.space()
-                    button(mut v, "never", "Don't show these again", .Glass, .NoMoreNews)
-                }
             }
         }
     }

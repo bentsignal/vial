@@ -39,7 +39,7 @@ pub struct Settings {
     pub open_after_asked: bool = false
     /// A notification when a clip or recording of the desktop is saved, which opens it when clicked.
     pub notify: bool = true
-    /// Whether the user chose that. Until then each notification offers to be the last.
+    /// Whether the user chose that. Until then the window asks when one of them opens it.
     pub notify_asked: bool = false
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100

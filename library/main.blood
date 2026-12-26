@@ -18,7 +18,7 @@ pub fn main() -> u8 {
         let update = args.len() > 0 && args[0] == "--update"
         // A game was closed: the window comes up over what is there.
         let raise = args.len() > 0 && args[0] == "--raise"
-        // A notification about a clip was clicked: the window comes up showing it.
+        // The notice of something saved was clicked: the window comes up showing it.
         let open = if args.len() > 1 && args[0] == "--open" { args[1].clone() } else { "" }
         if win.Api.last_error() == 183 {
             let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
@@ -70,7 +70,7 @@ priv fn window(d: Desk, update: bool, raise: bool, open: str) -> u8 needs { win.
     if s.tries_builds() { s.look_for_builds(d) }
     if update { s.update_now(d) } else { d.add(.Check { asked: false }) }
     // Before the window is first drawn, so that it does not change once it is there.
-    if open.len() > 0 { s.open_file(d, open) }
+    if open.len() > 0 { s.open_file(d, open); s.from_news() }
     if raise { s.raised() }
     // Windows' own icons, for those the toolkit does not have.
     r.font(ICONS, "Segoe MDL2 Assets")

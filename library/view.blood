@@ -25,7 +25,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
-        if s.asking { ask_after_games(mut v) }
+        if s.asking { ask_after_games(mut v) } else if s.asking_news { ask_news(mut v) }
         if s.notice.len() > 0 { notice(s.notice, mut v) }
     }
     seen
@@ -71,6 +71,20 @@ priv fn ask_after_games(mut v: ui.View<Msg>) {
             button(mut v, "yes", "Yes, every time", .Blood, .OpenAfterGames(true))
         }
         v.key(.Enter, ui.Mods {}, .OpenAfterGames(true))
+    }
+}
+
+/// The first time a notice is clicked, whether to keep showing them.
+priv fn ask_news(mut v: ui.View<Msg>) {
+    let t = look()
+    question(mut v, "Keep showing notifications?", .Later) { mut v =>
+        v.text("why", "Each time you save a clip, recording or screenshot outside a game, Vial shows one, so you can open it right away.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "no", "Don't show them again", .Glass, .Notifications(false))
+            button(mut v, "yes", "Keep showing them", .Blood, .Notifications(true))
+        }
+        v.key(.Enter, ui.Mods {}, .Notifications(true))
     }
 }
 

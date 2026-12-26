@@ -48,13 +48,13 @@ pub struct Shared {
 /// there is none, since it would be in the way.
 pub fn announce(s: Shared, path: str, what: clip.Saved) needs { win.Os, std.Unsafe } {
     // More than one task saves.
-    let (tell, ask) = s.control.with { mut c =>
+    let tell = s.control.with { mut c =>
         s.page.set_text(.File, path)
         s.page.set(.Saved, s.page.get(.Saved) + 1)
-        (c.game == 0 && c.settings.notify, !c.settings.notify_asked)
+        c.game == 0 && c.settings.notify
     }
     // Not from the task that answers presses: starting a program can take a moment.
-    if tell { win.open_path(library_path(), "--tell \"${clip.News { what, path: path.clone(), ask }.text()}\"") }
+    if tell { win.open_path(library_path(), "--tell \"${clip.News { what, path: path.clone() }.text()}\"") }
 }
 
 pub fn quitting(s: Shared) -> bool { s.control.with { mut c => c.quit } }

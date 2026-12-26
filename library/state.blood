@@ -76,10 +76,11 @@ pub enum Msg {
     OpenAfterGames { yes: bool }
     /// Asks that again another time.
     Later
-    /// On the notice of something saved: show it, close the notice, or never show one again.
+    /// Whether to show a notice each time something is saved outside a game.
+    Notifications { yes: bool }
+    /// On the notice of something saved: show it, or close the notice.
     Watch
     Dismiss
-    NoMoreNews
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -180,6 +181,8 @@ pub struct State {
     pub notice_until: i64 = 0
     /// Whether Vial asks if it should open after games: it just did for the first time.
     pub asking: bool = false
+    /// The same for the notices: one of them was just clicked for the first time.
+    pub asking_news: bool = false
     pub version: str = ""
     pub release: Option<Release> = .None
     /// Which dev build this is, if it is one.
@@ -214,8 +217,6 @@ const PREVIEW_W: u32 = 1280
 pub const UPDATE: str = "VialUpdate"
 /// The one that says the window was brought up because a game was closed.
 pub const RAISED: str = "VialRaised"
-/// And the one that says the settings were changed elsewhere: a notice was told not to come again.
-pub const RELOAD: str = "VialReload"
 const PREVIEW_H: u32 = 720
 /// How many thumbnails are kept. Windows keeps at most 256 pictures for a window.
 priv const KEPT: u64 = 120
@@ -414,9 +415,16 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.save_settings()
             if !yes { s.say("Got it. Vial won't open after games anymore. You can change this in Settings.") }
         }
-        .Later => s.asking = false
+        .Notifications(yes) => {
+            s.asking_news = false
+            s.settings.notify = yes
+            s.settings.notify_asked = true
+            s.save_settings()
+            if !yes { s.say("Got it. We won't show these notifications again. You can turn them back on in Settings.") }
+        }
+        .Later => if s.asking { s.asking = false } else { s.asking_news = false }
         // The notice's own.
-        .Watch | .Dismiss | .NoMoreNews => {}
+        .Watch | .Dismiss => {}
     }
 }
 
@@ -554,9 +562,8 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
         if win.Api.remove_prop(s.window, win.wide(UPDATE).view_of()) != 0 { s.update_now(d) }
         // Or because a game was closed, or to show a clip.
         if win.Api.remove_prop(s.window, win.wide(RAISED).view_of()) != 0 { s.raised() }
-        if win.Api.remove_prop(s.window, win.wide(RELOAD).view_of()) != 0 { s.settings = win.load_settings(); s.dirty = true }
         let wanted = asked_to_open(s.window)
-        if wanted.len() > 0 { s.open_file(d, wanted) }
+        if wanted.len() > 0 { s.open_file(d, wanted); s.from_news() }
         // One may be finished while the user waits for it here.
         if s.page == .Builds && !s.updating && s.now - s.listed > 20 * clip.SECOND { s.look_for_builds(d) }
         if s.page == .Settings && s.now - s.listened > 2 * clip.SECOND {
@@ -699,6 +706,9 @@ priv fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os, ui.WindowHost }
 
 /// The window came up because a game was closed. The first time, it asks whether it should.
 pub fn State.raised(mut s: State) { if !s.settings.open_after_asked { s.asking = true; s.dirty = true } }
+
+/// The window came up because a notice was clicked. The first time, it asks whether to keep showing them.
+pub fn State.from_news(mut s: State) { if !s.settings.notify_asked && s.settings.notify { s.asking_news = true; s.dirty = true } }
 
 /// Shows a clip or screenshot that may not be listed yet.
 pub fn State.open_file(mut s: State, d: Desk, path: str) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
