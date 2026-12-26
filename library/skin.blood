@@ -137,7 +137,8 @@ priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.Corn
 // ---- What can be pressed ----------------------------------------------------------------------
 
 /// `Blood` is for what matters most or is on; `Danger` for what deletes.
-@derive(Copy, Eq) pub enum Kind { Glass, Blood, Danger }
+/// `Off` is what cannot be done yet.
+@derive(Copy, Eq) pub enum Kind { Glass, Blood, Danger, Off }
 
 pub const BUTTON_H: f32 = 32.0
 priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
@@ -147,8 +148,9 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, move msg: M
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
         let hit = v.style(ui.Style {
-            font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
-            ..if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
+            font: button_font(), color: .Some(if kind == .Danger { warning() } else if kind == .Off { look().subtle } else { look().text })
+            hover_color: .Some(if kind == .Off { look().subtle } else { rgb(0xffffff, 1.0) })
+            ..if kind == .Blood { over_blood(8.0) } else if kind == .Off { glass(8.0) } else { key_glass(8.0) }
         })
         v.button_box("hit", label, .Fill, .Fill, hit, msg)
     }
@@ -290,6 +292,7 @@ pub fn edge(mut v: ui.View<Msg>, w: f32) { let _ = v.paint_rect(ui.PaintRect { a
 priv const QUESTION_W: f32 = 420.0
 
 /// Asks something over the page, which waits.
+@inline
 pub fn question(mut v: ui.View<Msg>, title: str, move no: Msg, body: |mut ui.View<Msg>| -> ()) {
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x050102, 0.72)) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })

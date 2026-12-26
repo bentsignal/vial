@@ -69,7 +69,7 @@ priv fn window(d: Desk, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, 
         let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => seen = draw(s, mut v) }, { mut s, move msg, mut cmds =>
             // Here, so that the field is there when the window is drawn for the focus.
             if msg is .Search { cmds.focus(search_field()) }
-            if msg is .Rename { s.start_naming(); cmds.focus(name_field()) }
+            if msg is .Rename { let here = s.open.is_some(); s.start_naming(here); cmds.focus(if here { title_field() } else { name_field() }) }
             s.messages.push(msg)
         })
         if !on { break }
@@ -86,8 +86,7 @@ priv fn window(d: Desk, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, 
         }
         s.seen = seen
         // The list's keys would take those the search needs.
-        let typing = focused(mut r) == search_field()
-        if typing != s.typing { s.typing = typing; s.dirty = true }
+        s.focus_on(focused(mut r))
         for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }
         if right_click(s.window) is .Some(at) { s.open_menu(seen.pointed, at.0, at.1) }
         s.tick(d)

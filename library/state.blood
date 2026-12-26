@@ -13,7 +13,6 @@ namespace library
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
 
-@derive(Eq)
 pub enum Msg {
     Go { page: Page }
     Open { index: u64 }
@@ -62,7 +61,7 @@ pub enum Msg {
     Search
     /// Asks for a new name for the clip, and what was typed for it.
     Rename
-    Name { text: str }
+    Name { change: ui.FieldChange }
     NameNow
     KeepName
     Set { change: Change }
@@ -112,8 +111,13 @@ pub struct Opened {
     pub trimming: bool = false
 }
 
-/// A clip that is being given a name, and the name so far.
-pub struct Naming { pub path: str, pub text: str }
+/// A clip that is being given a name, and the name so far. `here` when it is typed where the open
+/// clip's name is, and not in a question.
+pub struct Naming {
+    pub path: str, pub field: ui.TextField, pub here: bool = false
+    /// The name it was given, and the one it has without: the game's and when.
+    pub given: str = "", pub plain: str = ""
+}
 
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
@@ -141,6 +145,10 @@ pub struct State {
     pub naming: Option<Naming> = .None
     /// Whether the search has the keyboard.
     pub typing: bool = false
+    /// What has the keyboard, since when, and whether a field's caret shows now: it blinks.
+    pub focus: ui.Id = ui.Id.none()
+    pub blink_at: i64 = 0
+    pub caret: bool = true
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -290,22 +298,28 @@ priv fn State.refilter(mut s: State) {
 }
 
 /// Asks for a name for the clip that is open or has the menu. It starts with the one it was given.
-pub fn State.start_naming(mut s: State) {
+pub fn State.start_naming(mut s: State, here: bool) {
     let targets = s.targets()
     if targets.len() != 1 { return }
     let path = targets[0].clone()
     let given = ""
-    for i in s.all { if i.path == path { given = given_name(path, i.source) } }
-    s.naming = .Some(Naming { path, text: given })
+    let plain = ""
+    for i in s.all { if i.path == path { given = given_name(path, i.source); plain = plain_name(i.source, i.saved, s.zone) } }
+    // All of it is chosen, as in Explorer, so that typing replaces it.
+    let field = ui.TextField {}
+    field.set(given)
+    field.select_all()
+    s.naming = .Some(Naming { path, field, here, given, plain })
 }
 
 /// Gives the clip its new name: the file is renamed, so the name is the same everywhere.
 priv fn State.name_now(mut s: State) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs } {
     let .Some(n) = s.naming else { return }
-    let typed = n.text.trim()
-    if typed.len() == 0 { return }
+    let typed = n.field.value.trim()
+    // Without a name it is called what Vial called it.
+    if typed.len() == 0 && (n.given.len() == 0 || n.plain.len() == 0) { s.naming = .None; return }
     let old = n.path.clone()
-    let name = clip.file_name(typed)
+    let name = clip.file_name(if typed.len() == 0 { n.plain } else { typed })
     let new = "${win.folder_of(old)}\\${name}${old[old.len() - 4..old.len()]}"
     if new == old { s.naming = .None; return }
     // Only the case of its letters may change.
@@ -351,6 +365,9 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            // Going away from a name that is typed above the clip keeps it.
+            if s.naming is .Some(n) { if n.here { s.name_now() } }
+            s.naming = .None
             s.close_clip()
             s.selected = []
             s.page = page
@@ -391,10 +408,10 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
         }
         .Keep => s.doomed = []
-        .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter() }
+        .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
         // The field takes them when it is drawn: `main` does it.
         .Search | .Rename => {}
-        .Name(text) => if std.mem.take(mut s.naming) is .Some(n) { s.naming = .Some(Naming { path: n.path.clone(), text: text.clone() }) }
+        .Name(change) => if std.mem.take(mut s.naming) is .Some(n) { let m = move n; let _ = m.field.apply_change(change.clone()); s.naming = .Some(move m); s.blink_at = s.now }
         .NameNow => s.name_now()
         .KeepName => s.naming = .None
         .DeleteNow => {
@@ -607,9 +624,29 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
     s.say("Checking for updates")
 }
 
+/// How long a field's caret shows, and then does not.
+priv const BLINK: i64 = clip.SECOND * 53 / 100
+
+/// Whether something is typed into a field.
+pub fn State.in_field(s: State) -> bool { s.focus == search_field() || s.focus == name_field() || s.focus == title_field() }
+
+/// Takes note of what has the keyboard. A name typed above the clip is kept when it is left, as
+/// in Explorer.
+pub fn State.focus_on(mut s: State, id: ui.Id) needs { win.Os } {
+    s.typing = id == search_field()
+    if id == s.focus { return }
+    if s.focus == title_field() { if s.naming is .Some(n) { if n.here { s.messages.push(.NameNow) } } }
+    s.focus = id
+    s.blink_at = win.now()
+    s.caret = true
+    s.dirty = true
+}
+
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
+    // Until the caret blinks.
+    if s.in_field() { return std.num.max(((BLINK - (s.now - s.blink_at) % BLINK) * 1000 / clip.SECOND).to_u64(), 1) }
     if s.pictures { return 15 }
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
 }
@@ -621,6 +658,8 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
     s.now = win.now()
     if s.now > s.settle { s.settle_now() }
     s.choose()
+    let caret = !s.in_field() || (s.now - s.blink_at) / BLINK % 2 == 0
+    if caret != s.caret { s.caret = caret; s.dirty = true }
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now

@@ -33,6 +33,13 @@ pub fn given_name(path: str, source: str) -> str {
     ""
 }
 
+/// What Vial calls a clip when it saves it, at `saved` nanoseconds since 1970, `zone` seconds from UTC.
+pub fn plain_name(source: str, saved: i64, zone: i64) -> str {
+    let d = std.time.at_offset(std.time.Timestamp { ns: day_of(saved, zone) * 86_400_000_000_000 }, 0).date
+    let s = (saved / 1_000_000_000 + zone) % 86_400
+    "${source} ${d.year}-${two(d.month.to_u64())}-${two(d.day.to_u64())} ${two((s / 3600).to_u64())}.${two((s / 60 % 60).to_u64())}.${two((s % 60).to_u64())}"
+}
+
 /// What a clip is called: the name it was given, or its game's.
 pub fn title_of(item: Item) -> str {
     let given = given_name(item.path, item.source)
@@ -103,6 +110,9 @@ test "a clip's own name is told from the one Vial gave it" {
     assert given_name("C:\\V\\CS2\\Ace on Mirage.mp4", "CS2") == "Ace on Mirage"
     assert given_name("C:\\V\\CS2\\CS2 clutch.mp4", "CS2") == "CS2 clutch"
     assert given_name("C:\\V\\CS2\\CS2 2026 was a good year.mp4", "CS2") == "CS2 2026 was a good year"
+    // 2026-12-24 22:42:05 UTC, seen an hour east.
+    assert plain_name("CS2", 1_798_152_125 * 1_000_000_000, 3600) == "CS2 2026-12-24 23.42.05"
+    assert given_name("C:\\V\\CS2\\${plain_name("CS2", 1_798_152_125 * 1_000_000_000, 3600)}.mp4", "CS2") == ""
 }
 
 test "a search finds clips by any of what is known of them" {
