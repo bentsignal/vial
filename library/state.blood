@@ -29,7 +29,11 @@ pub enum Msg {
     Grab { y: f32 }
     Drag { y: f32 }
     Play
+    /// The bar was pressed here, as a part of the clip.
     Seek { at: f32 }
+    /// It is dragged here, or let go. Only a new place is gone to: going again to where the needle was
+    /// put would take it back by as long as the button was held.
+    Scrub { at: f32 }
     /// Plays from this second.
     Jump { at: f32 }
     /// How loud clips play here, in percent.
@@ -107,6 +111,8 @@ pub struct Opened {
     pub drawn: f64 = 0.0
     /// How far a cap's place is from where it is held.
     pub held: f32 = 0.0
+    /// Where on the bar it was last pressed or dragged to.
+    pub sought: f32 = -1.0
     pub from: f64 = 0.0
     pub to: f64
     pub broken: bool = false
@@ -403,7 +409,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
-        .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
@@ -949,7 +955,8 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         let goto: Option<f64> = .None
         match msg {
             .Play => o.playing = !o.playing
-            .Seek(at) => goto = .Some(at.to_f64() * length)
+            .Seek(at) => { o.sought = at; goto = .Some(at.to_f64() * length) }
+            .Scrub(at) => if at != o.sought { o.sought = at; goto = .Some(at.to_f64() * length) }
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
             .Nudge(by) => goto = .Some(o.at + by.to_f64())
             .Hold(by) => o.held = by
