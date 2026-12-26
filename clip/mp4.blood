@@ -29,10 +29,10 @@ pub struct Stream {
     pub media: Media
     pub width: u32 = 0
     pub height: u32 = 0
-    pub hevc: bool = false
+    pub codec: Codec = .H264
     pub rate: u32 = 48_000
     pub channels: u32 = 2
-    /// The `avcC` or `hvcC` record, or AAC's AudioSpecificConfig.
+    /// The `avcC`, `hvcC` or `av1C` record, or AAC's AudioSpecificConfig.
     pub config: Vec<u8> = []
     pub chunks: Vec<Chunk> = []
 }
@@ -309,7 +309,7 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
 }
 
 priv fn video_entry(mut o: Vec<u8>, s: Stream) {
-    let e = open_box(mut o, if s.hevc { "hvc1" } else { "avc1" })
+    let e = open_box(mut o, s.codec.entry())
     zeros(mut o, 6)
     o.push_u16_be(1)
     zeros(mut o, 16)
@@ -322,7 +322,7 @@ priv fn video_entry(mut o: Vec<u8>, s: Stream) {
     zeros(mut o, 32)
     o.push_u16_be(24)
     o.push_u16_be(0xffff)
-    let b = open_box(mut o, if s.hevc { "hvcC" } else { "avcC" })
+    let b = open_box(mut o, s.codec.config_box())
     o.push_bytes(s.config)
     close_box(mut o, b)
     // BT.709, limited range.
@@ -432,8 +432,8 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
         if entry.len() < 86 { fail BadMovie { why: "a track is incomplete" } }
         s.width = be16(entry, 32)
         s.height = be16(entry, 34)
-        s.hevc = entry[4] == 'h'
-        s.config = child(entry[86..entry.len()], if s.hevc { "hvcC" } else { "avcC" }).to_vec()
+        s.codec = if entry[4] == 'h' { .Hevc } else if entry[6] == '0' { .Av1 } else { .H264 }
+        s.config = child(entry[86..entry.len()], s.codec.config_box()).to_vec()
     } else {
         s.channels = be16(entry, 24)
         let esds = child(entry[36..entry.len()], "esds")
@@ -585,6 +585,18 @@ test "a header parses back to the same streams" {
     assert back.streams[0].chunks.len() == 5 && back.streams[0].chunks[0].offset == h.len()
     assert back.streams[0].chunks[0].start == 0 - TICKS / 2
     assert back.streams[0].chunks[3].samples[7].size == 1
+}
+
+test "HEVC and AV1 read back as what they are" {
+    for c in [Codec.Hevc, .Av1] {
+        let m = sample_movie()
+        m.streams[0].codec = c
+        let h = m.header(m.order())
+        let .Some(f) = box_at(h, 0) else { assert false; return }
+        let .Some(v) = box_at(h, f.2) else { assert false; return }
+        let back = parse(h[f.2 + v.1..f.2 + v.2])?
+        assert back.streams[0].codec == c && back.streams[0].config == m.streams[0].config
+    }
 }
 
 test "a damaged header is refused or read, and nothing worse" {

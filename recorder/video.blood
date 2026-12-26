@@ -45,17 +45,30 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     s.control.with { mut c => c.gpu = .Some(gpu) }
     defer s.control.with { mut c => c.gpu = .None }
     let screen = win.monitor_rect(win.primary_monitor())
-    let (w, h) = settings.size((screen[2] - screen[0]).to_u32(), (screen[3] - screen[1]).to_u32())
+    let (screen_w, screen_h) = ((screen[2] - screen[0]).to_u32(), (screen[3] - screen[1]).to_u32())
+    let plan = settings.video(screen_w, screen_h)
+    let (w, h) = (plan.width, plan.height)
     let start = win.now()
-    let encoder = win.Encoder.open(gpu, w, h, settings.fps, settings.mbps, settings.hevc, start)?
+    let first = try { Result<win.Encoder, win.Error>.Ok(win.Encoder.open(gpu, w, h, plan.fps, plan.mbps, plan.codec, start)?) } catch { win.Error { what, hr } => .Err(win.Error { what, hr }) }
+    // A card that cannot do HEVC or AV1, as settings from another computer may ask, records H.264.
+    let encoder = match move first {
+        .Ok(e) => e
+        .Err(e) => {
+            if plan.codec == .H264 { fail e }
+            let plain = settings.clone()
+            plain.set_codec(.H264)
+            win.Encoder.open(gpu, w, h, plan.fps, plain.video(screen_w, screen_h).mbps, .H264, start)?
+        }
+    }
     defer encoder.close()
-    s.ring.with { mut r => r.reset(clip.Format { width: w, height: h, hevc: settings.hevc }, settings.seconds.to_i64() * clip.SECOND) }
+    let codec = encoder.codec
+    s.ring.with { mut r => r.reset(clip.Format { width: w, height: h, codec }, settings.seconds.to_i64() * clip.SECOND) }
     s.page.set(.Width, w.to_u64())
     s.page.set(.Height, h.to_u64())
 
     let timer = win.Api.create_timer(0, 0, 2, 0x1f_0003)
     defer { let _ = win.Api.close(timer) }
-    let step: i64 = clip.SECOND / settings.fps.to_i64()
+    let step: i64 = clip.SECOND / plan.fps.to_i64()
     let chooser = Chooser { display: win.primary_monitor() }
     let input: Option<Input> = .None
     let current: Option<win.Target> = .None
@@ -105,7 +118,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     if chooser.game is .Some(g) { let _ = win.Api.window_process(g.hwnd, mut pid) }
                     s.control.with { mut c => c.target = want; c.source = name.clone(); c.game = pid }
                     // A window can vanish between being seen and being captured: try again soon.
-                    input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
+                    input = try { .Some(Input { source: win.Source.open(gpu, want, plan.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                 }
                 let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes()) }
                 s.page.set(.Frames, frames)
@@ -128,7 +141,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     let trouble = try {
                         if !fits {
                             i.drop_scaler()
-                            let sc = win.Scaler.open(gpu, f.w, f.h, w, h, settings.fps, true)?
+                            let sc = win.Scaler.open(gpu, f.w, f.h, w, h, plan.fps, true)?
                             for t in encoder.surfaces() { i.targets.push(sc.target(t)?) }
                             i.scaler = .Some(sc)
                         }
@@ -145,7 +158,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
             // Before sending: this is also where the encoder says it can take another picture.
             for p in move encoder.poll()? { done.push(move p) }
-            if done.len() > 0 { keep(s, settings.hevc, mut done) }
+            if done.len() > 0 { keep(s, codec, mut done) }
             if encoder.ready() {
                 let pick: Option<u64> = if drawn { .Some(encoder.next()) } else if at - sent >= REPEAT { last } else { .None }
                 if pick is .Some(ix) {
@@ -165,11 +178,11 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
 /// Puts encoded frames in the ring. While a clip is being copied out of it they wait in `done`:
 /// a moment's wait here would cost the recording a picture.
-priv fn keep(s: Shared, hevc: bool, mut done: Vec<win.Packet>) needs { win.Os, std.Unsafe } {
+priv fn keep(s: Shared, codec: clip.Codec, mut done: Vec<win.Packet>) needs { win.Os, std.Unsafe } {
     let _ = s.ring.try_with { mut r =>
         for p in done {
             let bytes: Vec<u8> = Vec.with_capacity(p.bytes.len())
-            clip.append_frame(p.bytes, hevc, mut bytes, mut r.format.params)
+            clip.append_frame(p.bytes, codec, mut bytes, mut r.format.params)
             if bytes.len() > 0 { r.push_video(p.at, p.key, bytes) }
         }
         done.clear()

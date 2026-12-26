@@ -1,6 +1,25 @@
 /// H.264 and HEVC bitstreams: from the encoder's start-code form to the length-prefixed form MP4
-/// stores, and the decoder configuration records built from their parameter sets.
+/// stores, and the decoder configuration records built from their parameter sets. AV1 is in `obu.blood`.
 namespace clip
+
+/// How the video is compressed. H.264 plays anywhere; HEVC and AV1 are smaller for the same picture.
+@derive(Copy, Eq) pub enum Codec { H264, Hevc, Av1 }
+
+/// The number a recording's head keeps it as.
+pub fn Codec.number(c: Codec) -> u32 { match c { .H264 => 0, .Hevc => 1, .Av1 => 2 } }
+
+pub fn codec_numbered(n: u32) -> Codec { match n { 1 => .Hevc, 2 => .Av1, _ => .H264 } }
+
+pub fn Codec.name(c: Codec) -> str { match c { .H264 => "H.264", .Hevc => "HEVC", .Av1 => "AV1" } }
+
+/// The MP4 sample entry's name, and its configuration box's.
+pub fn Codec.entry(c: Codec) -> str { match c { .H264 => "avc1", .Hevc => "hvc1", .Av1 => "av01" } }
+pub fn Codec.config_box(c: Codec) -> str { match c { .H264 => "avcC", .Hevc => "hvcC", .Av1 => "av1C" } }
+
+/// The decoder configuration record from what `append_frame` collected.
+pub fn Codec.config(c: Codec, params: Vec<Vec<u8>>) -> Vec<u8> {
+    match c { .H264 => avc_config(params), .Hevc => hevc_config(params), .Av1 => av1_config(params) }
+}
 
 /// The next NAL unit at or after `at` as `(start, end)`; `end` is where to look for the one after.
 pub fn next_nal(d: [u8], at: u64) -> Option<(u64, u64)> {
@@ -28,7 +47,7 @@ priv fn start_code(d: [u8], from: u64) -> u64 {
 
 @derive(Copy, Eq) pub enum Unit { Picture, Parameters, Other }
 
-pub fn unit_kind(first: u8, hevc: bool) -> Unit {
+priv fn unit_kind(first: u8, hevc: bool) -> Unit {
     if hevc {
         let t = first >> 1 & 63
         if t >= 32 && t <= 34 { .Parameters } else if t == 35 { .Other } else { .Picture }
@@ -38,9 +57,12 @@ pub fn unit_kind(first: u8, hevc: bool) -> Unit {
     }
 }
 
-/// Appends the frame in `d` to `out` with four-byte lengths, leaving out the parameter sets and
-/// delimiters. Parameter sets go to `params` when it is given empty.
-pub fn append_frame(d: [u8], hevc: bool, mut out: Vec<u8>, mut params: Vec<Vec<u8>>) {
+/// Appends the frame in `d`, as the encoder gave it, to `out` as MP4 stores it. For H.264 and HEVC
+/// that is with four-byte lengths, leaving out the parameter sets and delimiters. Parameter sets go
+/// to `params` when it is given empty.
+pub fn append_frame(d: [u8], codec: Codec, mut out: Vec<u8>, mut params: Vec<Vec<u8>>) {
+    if codec == .Av1 { return append_obus(d, mut out, mut params) }
+    let hevc = codec == .Hevc
     let collect = params.is_empty()
     let at: u64 = 0
     while next_nal(d, at) is .Some(range) {
@@ -119,7 +141,7 @@ test "frames lose start codes and parameter sets" {
     let d = b"\x00\x00\x00\x01\x09\x10\x00\x00\x00\x01\x67\x64\x00\x29\x00\x00\x00\x01\x68\xee\x00\x00\x01\x65\x01\x02\x03\x00\x00\x01\x65\x04"
     let out: Vec<u8> = []
     let params: Vec<Vec<u8>> = []
-    append_frame(d, false, mut out, mut params)
+    append_frame(d, .H264, mut out, mut params)
     assert out.view_of() == b"\x00\x00\x00\x04\x65\x01\x02\x03\x00\x00\x00\x02\x65\x04"
     assert params.len() == 2 && params[0].len() == 4 && params[1].len() == 2
     let avcc = avc_config(params)

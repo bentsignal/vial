@@ -391,7 +391,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
         v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
             if o.item.video && !o.broken { v.on_click(.Play) }
             if o.broken {
-                v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+                v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store, and AV1 clips the AV1 Video Extension.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
             } else if !o.image.is_none() {
                 let (w, h) = contain(o.w, o.h, room_w, room_h)
                 v.image("picture", ui.Size { w, h }, o.image)
@@ -599,22 +599,41 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
     }
 }
 
-/// Three qualities to pick from, and everything they are made of for those who want it.
+/// Three qualities to pick from, which follow the display, and everything they are made of for
+/// those who want it. Then the format, if the graphics card has more than one.
 priv fn quality(s: State, mut v: ui.View<Msg>) {
     let t = look()
     let c = s.settings
-    let now: u32 = if s.custom { 3 } else { match c.preset() { .Low => 0, .Medium => 1, .High => 2, .Custom => 3 } }
+    let now: u32 = match c.preset() { .Low => 0, .Medium => 1, .High => 2, .Custom => 3 }
+    let plan = c.video(s.screen_w, s.screen_h)
     v.row("quality", ui.Box { align: .Center, h: .Fixed(44.0), gap: 14.0, pad: ROW }) { mut v =>
         v.text("title", "Quality", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        if now < 3 { v.text("means", "${c.height}p, ${c.fps} fps, ${c.mbps} Mbps", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle))) }
+        v.text("means", "${plan.height}p, ${plan.fps} fps, ${plan.mbps} Mbps", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
         chips(mut v, ["Low", "Medium", "High", "Custom"], now.to_u64(), { i => .Set(.Quality(i.to_u32())) })
     }
-    if now < 3 { return }
-    choices(mut v, "height", "Resolution", ["720p", "1080p", "1440p", "4K", "Same as display"], [720, 1080, 1440, 2160, 0], c.height, { n => .Height(n) })
-    choices(mut v, "fps", "Frames per second", ["30", "60", "120"], [30, 60, 120], c.fps, { n => .Fps(n) })
-    choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["8", "15", "20", "30", "50", "80"], [8, 15, 20, 30, 50, 80], c.mbps, { n => .Mbps(n) })
-    choices(mut v, "codec", "Format", ["H.264, plays anywhere", "HEVC, sharper for its size"], [0, 1], if c.hevc { 1 } else { 0 }, { n => .Hevc(n == 1) })
+    if now == 3 {
+        choices(mut v, "height", "Resolution", ["720p", "1080p", "1440p", "4K", "Same as display"], [720, 1080, 1440, 2160, 0], c.height, { n => .Height(n) })
+        choices(mut v, "fps", "Frames per second", ["30", "60", "120"], [30, 60, 120], c.fps, { n => .Fps(n) })
+        choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["Auto", "8", "15", "30", "50", "80", "120"], [0, 8, 15, 30, 50, 80, 120], c.mbps, { n => .Mbps(n) })
+    }
+    if s.codecs.len() < 2 { return }
+    let labels: Vec<str> = []
+    let values: Vec<u32> = []
+    for k in s.codecs {
+        labels.push(match k { .H264 => "H.264, plays anywhere", .Hevc => "HEVC, smaller", .Av1 => "AV1, smallest" })
+        values.push(k.number())
+    }
+    choices(mut v, "codec", "Format", labels.view_of(), values.view_of(), c.codec().number(), { n => .Codec(clip.codec_numbered(n)) })
+}
+
+/// What to know before choosing a format that not everything plays.
+priv fn format_note(c: clip.Settings) -> str {
+    match c.codec() {
+        .H264 => ""
+        .Hevc => "Windows plays HEVC clips with the HEVC Video Extensions from the Microsoft Store. Some editors cannot open them."
+        .Av1 => "Windows plays AV1 clips with the free AV1 Video Extension. Older graphics cards play them slowly, and some editors cannot open them."
+    }
 }
 
 /// What clips of these settings take.
@@ -718,7 +737,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             // The recorder asks Windows for at most 16.
             if c.hotkeys.len() < 16 { v.row("add", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v => button(mut v, "add", "Add a hotkey", .Glass, .AddKey) } }
         }
-        section(mut v, "recording", "Recording", "") { mut v =>
+        section(mut v, "recording", "Recording", format_note(c)) { mut v =>
             quality(s, mut v)
             choices(mut v, "seconds", "How far back a clip can go", ["30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [30, 60, 120, 180, 300, 600], c.seconds, { n => .Seconds(n) })
             if s.displays > 1 {

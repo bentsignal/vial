@@ -1,0 +1,226 @@
+/// AV1 bitstreams: the encoder gives a temporal unit of OBUs a frame; MP4 keeps it without its
+/// delimiter and with every OBU's size, and describes the stream with `av1C`, made from the
+/// sequence header.
+namespace clip
+
+priv const OBU_SEQUENCE: u8 = 1
+priv const OBU_DELIMITER: u8 = 2
+priv const OBU_PADDING: u8 = 15
+
+/// A LEB128 number at `at`: its value and how many bytes it takes.
+priv fn leb128(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let v: u64 = 0
+    for i in 0..8u64 {
+        if at + i >= d.len() { return .None }
+        let b = d[at + i]
+        v = v | (b & 0x7f).to_u64() << (7 * i)
+        if b & 0x80 == 0 { return .Some((v, i + 1)) }
+    }
+    .None
+}
+
+priv fn push_leb128(mut o: Vec<u8>, n: u64) {
+    let v = n
+    loop {
+        let b = (v & 0x7f).to_u8()
+        v = v >> 7
+        if v == 0 { o.push(b); break }
+        o.push(b | 0x80)
+    }
+}
+
+/// Appends the temporal unit in `d` to `out`, without delimiters or padding, every OBU with its
+/// size. The sequence header stays in it, and goes to `params` too when that is given empty.
+pub fn append_obus(d: [u8], mut out: Vec<u8>, mut params: Vec<Vec<u8>>) {
+    let at: u64 = 0
+    while at < d.len() {
+        let head = d[at]
+        let kind = head >> 3 & 15
+        let extended = head & 4 != 0
+        let body = at + if extended { 2 } else { 1 }
+        if body > d.len() { break }
+        let n = d.len() - body
+        if head & 2 != 0 {
+            let .Some(size) = leb128(d, body) else { break }
+            body += size.1
+            if size.0 > d.len() - body { break }
+            n = size.0
+        }
+        let end = body + n
+        if kind != OBU_DELIMITER && kind != OBU_PADDING {
+            let start = out.len()
+            out.push(head | 2)
+            if extended { out.push(d[at + 1]) }
+            push_leb128(mut out, n)
+            out.push_bytes(d[body..end])
+            if kind == OBU_SEQUENCE && params.is_empty() { params.push(out[start..out.len()].to_vec()) }
+        }
+        at = end
+    }
+}
+
+/// What `av1C` says about a stream, from its sequence header.
+@derive(Copy, Eq) pub struct Sequence {
+    pub profile: u32 = 0
+    pub level: u32 = 0
+    pub tier: u32 = 0
+    pub high_bitdepth: u32 = 0
+    pub twelve_bit: u32 = 0
+    pub monochrome: u32 = 0
+    pub subsampling_x: u32 = 1
+    pub subsampling_y: u32 = 1
+    pub sample_position: u32 = 0
+}
+
+/// Bits, most significant first; zeros past the end.
+priv struct Bits { d: Vec<u8>, at: u64 = 0 }
+
+priv fn Bits.read(mut b: Bits, n: u64) -> u32 {
+    let v: u64 = 0
+    for _ in 0..n {
+        let byte = b.at / 8
+        let bit = if byte < b.d.len() { (b.d[byte] >> (7 - b.at % 8).to_u8() & 1).to_u64() } else { 0 }
+        v = v << 1 | bit
+        b.at += 1
+    }
+    v.to_u32()
+}
+
+priv fn Bits.flag(mut b: Bits) -> bool { b.read(1) == 1 }
+
+priv fn Bits.uvlc(mut b: Bits) {
+    let zeros: u64 = 0
+    while !b.flag() && zeros < 32 { zeros += 1 }
+    let _ = b.read(zeros)
+}
+
+/// Reads a sequence header OBU's payload as far as `av1C` needs.
+pub fn read_sequence(payload: [u8]) -> Sequence {
+    let b = Bits { d: payload.to_vec() }
+    let s = Sequence { profile: b.read(3) }
+    let _ = b.read(1)
+    let reduced = b.flag()
+    if reduced {
+        s.level = b.read(5)
+    } else {
+        let decoder_model = false
+        let delay_length: u64 = 0
+        if b.flag() {
+            let _ = b.read(32)
+            let _ = b.read(32)
+            if b.flag() { b.uvlc() }
+            decoder_model = b.flag()
+            if decoder_model {
+                delay_length = b.read(5).to_u64() + 1
+                let _ = b.read(32)
+                let _ = b.read(10)
+            }
+        }
+        let display_delay = b.flag()
+        let points = b.read(5) + 1
+        for i in 0..points {
+            let _ = b.read(12)
+            let level = b.read(5)
+            let tier = if level > 7 { b.read(1) } else { 0 }
+            if i == 0 { s.level = level; s.tier = tier }
+            if decoder_model && b.flag() {
+                let _ = b.read(delay_length * 2)
+                let _ = b.read(1)
+            }
+            if display_delay && b.flag() { let _ = b.read(4) }
+        }
+    }
+    let width_bits = b.read(4).to_u64() + 1
+    let height_bits = b.read(4).to_u64() + 1
+    let _ = b.read(width_bits)
+    let _ = b.read(height_bits)
+    s.tools(mut b, reduced)
+    s
+}
+
+/// Reads what comes after the size, up to and including the colour configuration.
+priv fn Sequence.tools(mut s: Sequence, mut b: Bits, reduced: bool) {
+    if !reduced && b.flag() { let _ = b.read(7) }
+    let _ = b.read(3)
+    if !reduced {
+        let _ = b.read(4)
+        let order_hint = b.flag()
+        if order_hint { let _ = b.read(2) }
+        let screen = if b.flag() { 2 } else { b.read(1) }
+        if screen > 0 { if !b.flag() { let _ = b.read(1) } }
+        if order_hint { let _ = b.read(3) }
+    }
+    let _ = b.read(3)
+    s.high_bitdepth = b.read(1)
+    if s.profile == 2 && s.high_bitdepth == 1 { s.twelve_bit = b.read(1) }
+    s.monochrome = if s.profile == 1 { 0 } else { b.read(1) }
+    let primaries: u32 = 2
+    let transfer: u32 = 2
+    let matrix: u32 = 2
+    if b.flag() {
+        primaries = b.read(8)
+        transfer = b.read(8)
+        matrix = b.read(8)
+    }
+    if s.monochrome == 1 { return }
+    if primaries == 1 && transfer == 13 && matrix == 0 { s.subsampling_x = 0; s.subsampling_y = 0; return }
+    let _ = b.read(1)
+    if s.profile == 1 {
+        s.subsampling_x = 0
+        s.subsampling_y = 0
+    } else if s.profile == 2 {
+        if s.twelve_bit == 1 {
+            s.subsampling_x = b.read(1)
+            s.subsampling_y = if s.subsampling_x == 1 { b.read(1) } else { 0 }
+        } else {
+            s.subsampling_y = 0
+        }
+    }
+    if s.subsampling_x == 1 && s.subsampling_y == 1 { s.sample_position = b.read(2) }
+}
+
+/// `av1C`: the AV1 decoder configuration, with the sequence header OBU `append_obus` kept.
+pub fn av1_config(params: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if params.is_empty() { return out }
+    let obu = params[0].view_of()
+    if obu.len() < 2 { return out }
+    let body = if obu[0] & 4 != 0 { 2u64 } else { 1 }
+    let .Some(size) = leb128(obu, body) else { return out }
+    let from = body + size.1
+    if from + size.0 > obu.len() { return out }
+    let s = read_sequence(obu[from..from + size.0])
+    out.push(0x81)
+    out.push((s.profile << 5 | s.level).to_u8())
+    out.push((s.tier << 7 | s.high_bitdepth << 6 | s.twelve_bit << 5 | s.monochrome << 4 | s.subsampling_x << 3 | s.subsampling_y << 2 | s.sample_position).to_u8())
+    out.push(0)
+    out.push_bytes(obu)
+    out
+}
+
+test "temporal units lose their delimiters and keep every size" {
+    let d = b"\x12\x00\x0a\x0b\x00\x00\x00\x42\xa6\x7f\xd9\xe6\x57\xc8\x02\x7a\x01\x00\x32\x03\xaa\xbb\xcc\x30\xdd\xee"
+    let out: Vec<u8> = []
+    let params: Vec<Vec<u8>> = []
+    append_obus(d, mut out, mut params)
+    assert out.view_of() == b"\x0a\x0b\x00\x00\x00\x42\xa6\x7f\xd9\xe6\x57\xc8\x02\x32\x03\xaa\xbb\xcc\x32\x02\xdd\xee"
+    assert params.len() == 1 && params[0].len() == 13
+    append_obus(d, mut out, mut params)
+    assert params.len() == 1
+}
+
+test "av1C is what ffmpeg writes for the same stream" {
+    let plain = b"\x0a\x0b\x00\x00\x00\x42\xa6\x7f\xd9\xe6\x57\xc8\x02"
+    assert av1_config([plain.to_vec()]).view_of() == b"\x81\x08\x0c\x00\x0a\x0b\x00\x00\x00\x42\xa6\x7f\xd9\xe6\x57\xc8\x02"
+    // The same, with timing information.
+    let timed = b"\x0a\x14\x04\x00\x00\x00\x04\x00\x00\x00\xf3\x00\x00\x08\x54\xcf\xfb\x3c\xca\xf9\x00\x40"
+    assert av1_config([timed.to_vec()]).view_of()[0..4] == b"\x81\x08\x0c\x00"
+    assert av1_config([]).len() == 0
+}
+
+test "large sizes take more than one byte" {
+    let o: Vec<u8> = []
+    push_leb128(mut o, 300)
+    assert o.view_of() == b"\xac\x02"
+    assert leb128(o.view_of(), 0) == .Some((300, 2))
+}

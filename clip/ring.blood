@@ -46,8 +46,8 @@ pub fn Track.bytes(t: Track) -> u64 {
 pub struct Format {
     pub width: u32 = 0
     pub height: u32 = 0
-    pub hevc: bool = false
-    /// Parameter sets (VPS, SPS, PPS) without start codes, in order.
+    pub codec: Codec = .H264
+    /// Parameter sets (VPS, SPS, PPS) without start codes, in order, or AV1's sequence header.
     pub params: Vec<Vec<u8>> = []
 }
 
