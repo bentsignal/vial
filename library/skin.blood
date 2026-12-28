@@ -289,19 +289,20 @@ pub fn backdrop(mut v: ui.View<Msg>) {
 /// The light on the upper edge of a sheet `w` wide. Call it first in it.
 pub fn edge(mut v: ui.View<Msg>, w: f32) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, w - 18.0, 1.0), fill: rgb(0xffd8d2, 0.28) }) }
 
-priv const QUESTION_W: f32 = 420.0
+/// How wide a question is.
+pub const QUESTION_W: f32 = 420.0
 
 /// Asks something over the page, which waits.
 @inline
-pub fn question(mut v: ui.View<Msg>, title: str, move no: Msg, body: |mut ui.View<Msg>| -> ()) {
+pub fn question(mut v: ui.View<Msg>, title: str, w: f32, move no: Msg, body: |mut ui.View<Msg>| -> ()) {
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x050102, 0.72)) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(no.clone())
         v.decorative()
         v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed(QUESTION_W), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
                 v.describe_dialog()
-                edge(mut v, QUESTION_W)
+                edge(mut v, w)
                 v.key(.Escape, ui.Mods {}, no)
                 v.text("title", title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(look().text) }))
                 body(mut v)

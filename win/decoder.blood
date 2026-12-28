@@ -1,0 +1,104 @@
+/// Decodes a clip's pictures on the graphics card, with Media Foundation's source reader, so that a
+/// smaller copy can be encoded from them. The pictures stay on the card.
+namespace win
+
+pub struct Decoder { reader: u64, manager: u64, scratch: u64 }
+
+/// A decoded picture: a slice of a texture on the card, shown at `at`, in 100 ns units from the start
+/// of the file. Media Foundation ignores edit lists, so that is before where a trimmed clip starts.
+pub struct Decoded { sample: u64, pub texture: u64, pub slice: u32, pub at: i64 }
+
+priv const FIRST_VIDEO: u64 = 0xffff_fffc
+priv const ALL_STREAMS: u64 = 0xffff_fffe
+priv const END_OF_STREAM: u32 = 2
+
+pub fn Decoder.open(gpu: Gpu, path: str) -> Decoder needs { Os, std.Unsafe } fails { Error } {
+    let _ = Api.mf_startup(MF_VERSION, 1)
+    let token: u32 = 0
+    let manager: u64 = 0
+    ok(Api.mf_create_dxgi_manager(mut token, mut manager), "MFCreateDXGIDeviceManager")?
+    let hr = Call.i2(method(manager, IMFDXGIDeviceManager_ResetDevice), manager, gpu.device, token.to_u64())
+    if hr < 0 { release(manager) }
+    ok(hr, "share the graphics device")?
+    let attrs: u64 = 0
+    ok(Api.mf_create_attributes(mut attrs, 3), "MFCreateAttributes")?
+    let _ = set_unknown(attrs, MF_SOURCE_READER_D3D_MANAGER, manager)
+    let _ = set_u32(attrs, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+    let _ = set_u32(attrs, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+    let reader: u64 = 0
+    let hr = Api.mf_source_reader(wide(path).view_of(), attrs, mut reader)
+    release(attrs)
+    if hr < 0 { release(manager) }
+    ok(hr, "open the clip to read it")?
+    let d = Decoder { reader, manager, scratch: zalloc(64) }
+    let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, ALL_STREAMS, 0)
+    let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, FIRST_VIDEO, 1)
+    let t = media_type_of()?
+    let _ = set_guid(t, MF_MT_MAJOR_TYPE, MFMediaType_Video)
+    let _ = set_guid(t, MF_MT_SUBTYPE, MFVideoFormat_NV12)
+    let hr = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, FIRST_VIDEO, 0, t)
+    release(t)
+    if hr < 0 { d.close() }
+    ok(hr, "decode the clip's video. HEVC and AV1 clips need their video extensions from the Microsoft Store")?
+    move d
+}
+
+priv fn media_type_of() -> u64 needs { Os } fails { Error } {
+    let t: u64 = 0
+    ok(Api.mf_create_media_type(mut t), "MFCreateMediaType")?
+    t
+}
+
+/// Goes to the keyframe before `at`, in the file's own time. Pictures before `at` still come.
+pub fn Decoder.seek(d: Decoder, at: i64) needs { Os, std.Unsafe } fails { Error } {
+    // A PROPVARIANT holding a 64-bit integer.
+    for i in 0..3u64 { wr64(d.scratch, i * 8, 0) }
+    wr16(d.scratch, 0, 20)
+    wr64(d.scratch, 8, std.num.max(at, 0).to_u64())
+    ok(Call.guid_1(method(d.reader, IMFSourceReader_SetCurrentPosition), d.reader, [Guid { lo: 0, hi: 0 }], d.scratch), "go to where the copy starts")?
+}
+
+/// The next picture, or none at the end.
+pub fn Decoder.next(d: Decoder) -> Option<Decoded> needs { Os, std.Unsafe } fails { Error } {
+    let p = d.scratch + 24
+    loop {
+        for i in 0..4u64 { wr64(p, i * 8, 0) }
+        ok(Call.i6(method(d.reader, IMFSourceReader_ReadSample), d.reader, FIRST_VIDEO, 0, p, p + 4, p + 8, p + 16), "decode a picture")?
+        let flags = rd32(p, 4)
+        let sample = rd64(p, 16)
+        if sample == 0 {
+            if flags & END_OF_STREAM != 0 { return .None }
+            // A gap in the stream, or a change of format: nothing to show yet.
+            if flags & 1 != 0 { fail Error { what: "decode the clip", hr: 0x8000_4005u32 } }
+            continue
+        }
+        let at = rd64(p, 8).to_i64()
+        let buffer: u64 = 0
+        let hr = Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buffer)
+        if hr < 0 { release(sample) }
+        ok(hr, "read a decoded picture")?
+        let dxgi = query(buffer, IID_IMFDXGIBuffer)
+        release(buffer)
+        if dxgi == 0 { release(sample); fail Error { what: "decode the clip on the graphics card", hr: 0x8000_4002u32 } }
+        let texture: u64 = 0
+        let slice: u64 = 0
+        let hr = Call.guid_out(method(dxgi, IMFDXGIBuffer_GetResource), dxgi, [IID_ID3D11Texture2D], mut texture)
+        let _ = Call.out1(method(dxgi, IMFDXGIBuffer_GetSubresourceIndex), dxgi, mut slice)
+        release(dxgi)
+        if hr < 0 { release(sample) }
+        ok(hr, "read a decoded picture")?
+        return .Some(Decoded { sample, texture, slice: (slice & 0xffff_ffff).to_u32(), at })
+    }
+}
+
+/// Gives a picture back to the decoder.
+pub fn Decoded.close(f: Decoded) needs { Os, std.Unsafe } {
+    release(f.texture)
+    release(f.sample)
+}
+
+pub fn Decoder.close(d: Decoder) needs { Os, std.Unsafe } {
+    release(d.reader)
+    release(d.manager)
+    Api.mem_free(d.scratch)
+}

@@ -53,6 +53,8 @@ pub struct Settings {
     pub show_kills: bool = true
     pub show_assists: bool = true
     pub show_deaths: bool = true
+    /// What the last smaller copy of a clip was made with.
+    pub shrink: Shrink = Shrink {}
 }
 
 /// Whether the library shows such marks.

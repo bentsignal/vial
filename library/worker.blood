@@ -6,6 +6,8 @@ pub enum Job {
     Scan { folder: str }
     View { path: str }
     Trim { path: str, from: f64, to: f64 }
+    /// Saves a smaller copy of the part from `from` to `to`, under `limit` megabytes if that is not 0.
+    Shrink { path: str, from: f64, to: f64, plan: clip.Plan, limit: u32 }
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
@@ -20,6 +22,9 @@ pub enum Done {
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
     Trimmed { path: str }
+    /// The smaller copy, and how large it is.
+    Shrunk { path: str, bytes: u64 }
+    NotShrunk { why: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     Builds { stable: Option<Release>, found: Vec<Build> }
@@ -31,6 +36,8 @@ pub enum Done {
 
 pub struct Inbox {
     pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
+    /// How far a smaller copy is, in thousandths.
+    pub shrunk: u64 = 0
     /// The files whose thumbnails are missing, most wanted first, and those being made.
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
@@ -130,6 +137,12 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
         .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .Shrink { path, from, to, plan, limit } => try {
+            let _ = along(d, 0.0)
+            let made = shrink(path, from, to, plan, limit, { f => along(d, f) })?
+            let bytes = try { std.sys.Fs.stat(made)?.len } catch { std.sys.IoError { .. } => 0 }
+            Done.Shrunk { path: made, bytes }
+        } catch { ShrinkError { why } => .NotShrunk(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }
@@ -150,6 +163,9 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
         }
     }
 }
+
+/// Records how far a smaller copy is. False when it is time to stop.
+priv fn along(d: Desk, f: f64) -> bool { d.inbox.with { mut i => i.shrunk = (std.num.clamp(f, 0.0, 1.0) * 1000.0).to_u64(); !i.quit } }
 
 /// Records how much of an update has arrived. False when it is time to stop.
 priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !i.quit } }

@@ -51,6 +51,16 @@ pub enum Msg {
     MarkFrom
     MarkTo
     Trim
+    /// Asks how to make a smaller copy of the open clip, to send.
+    Shrink
+    /// Its choices: a limit in megabytes or 0, lines or 0 for the most that fits, the frame rate, and
+    /// the quality without a limit.
+    ShrinkLimit { mb: u32 }
+    ShrinkLines { lines: u32 }
+    ShrinkFps { fps: u32 }
+    ShrinkQuality { v: u32 }
+    ShrinkNow
+    ShrinkCancel
     Copy
     /// In a dev build, copies to the released Vial's clips.
     ToStable
@@ -136,6 +146,9 @@ pub struct Naming {
     pub given: str = "", pub plain: str = ""
 }
 
+/// A smaller copy of the open clip that is being chosen: what it is made from, and what was chosen.
+pub struct Shrinking { pub path: str, pub from: f64, pub to: f64, pub original: clip.Original, pub choice: clip.Shrink }
+
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
@@ -183,6 +196,10 @@ pub struct State {
     pub filtering: bool = false
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
+    /// The smaller copy that is being chosen, the clip one is being made of, and how far that is, in thousandths.
+    pub shrink: Option<Shrinking> = .None
+    pub making: str = ""
+    pub made: u64 = 0
     pub settings: clip.Settings
     /// The formats the graphics card can record in, H.264 first.
     pub codecs: Vec<clip.Codec> = [.H264]
@@ -446,6 +463,31 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
         }
         .Keep => s.doomed = []
+        .Shrink => if s.making.len() == 0 {
+            let .Some(o) = s.open else { return }
+            if !o.item.video { return }
+            if original(o.item.path, o.from, o.to) is .Some(original) {
+                s.shrink = .Some(Shrinking { path: o.item.path.clone(), from: o.from, to: o.to, original, choice: s.settings.shrink })
+                s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
+            } else { s.say("This clip cannot be made smaller") }
+        }
+        .ShrinkLimit(mb) => s.choose_shrink({ mut c => c.limit = mb })
+        .ShrinkLines(lines) => s.choose_shrink({ mut c => c.lines = lines })
+        .ShrinkFps(fps) => s.choose_shrink({ mut c => c.fps = fps })
+        .ShrinkQuality(v) => s.choose_shrink({ mut c => c.quality = v })
+        .ShrinkCancel => s.shrink = .None
+        .ShrinkNow => {
+            let .Some(k) = s.shrink else { return }
+            let plan = k.original.plan(k.choice)
+            if !plan.fits || s.making.len() > 0 { return }
+            s.settings.shrink = k.choice
+            s.save_settings()
+            d.add(.Shrink { path: k.path.clone(), from: k.from, to: k.to, plan, limit: k.choice.limit })
+            s.waiting += 1
+            s.making = k.path.clone()
+            s.made = 0
+            s.shrink = .None
+        }
         .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
         // The field takes them when it is drawn: `main` does it.
         .Search | .Rename => {}
@@ -555,6 +597,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Later => if s.asking { s.asking = false } else { s.asking_news = false }
         // The notice's own.
         .Watch | .Dismiss => {}
+    }
+}
+
+priv fn State.choose_shrink(mut s: State, f: |mut clip.Shrink| -> ()) {
+    if std.mem.take(mut s.shrink) is .Some(k) {
+        let m = move k
+        f(mut m.choice)
+        s.shrink = .Some(move m)
     }
 }
 
@@ -746,10 +796,11 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
             s.listen()
         }
     }
-    let (done, fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0) }
+    let (done, fetched, pictures, made) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.shrunk) }
     s.pictures = pictures
-    if fetched != s.fetched || done.len() > 0 { s.dirty = true }
+    if fetched != s.fetched || done.len() > 0 || made / 10 != s.made / 10 { s.dirty = true }
     s.fetched = fetched
+    s.made = made
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
@@ -835,6 +886,14 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
+        .Shrunk { path, bytes } => {
+            let from = std.mem.take(mut s.making)
+            s.rescan(d)
+            // Shown at once, ready to copy or show in its folder, unless the user went on to something else.
+            let here = if s.open is .Some(o) { o.item.path == from } else { false }
+            if here && s.doomed.len() == 0 && s.naming.is_none() { s.open_file(d, path) }
+            s.say("Saved a smaller copy, ${size_name(bytes)}")
+        }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Vial is up to date" }) }
             // Not in the place of one that is being fetched.
@@ -852,6 +911,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }
+        .NotShrunk(why) => { s.making = ""; s.say(why) }
         .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false }); s.say(why) }
     }
 }
@@ -936,6 +996,7 @@ pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
+    s.shrink = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         if o.player is .Some(p) { p.close() }

@@ -26,6 +26,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
+        if s.shrink is .Some(k) { shrinking(k, mut v) }
         if s.naming is .Some(n) { if !n.here { naming(n.field, n.given, n.plain, s.caret, mut v) } }
         if s.asking { ask_after_games(mut v) } else if s.asking_news { ask_news(mut v) }
         if s.notice.len() > 0 { notice(s.notice, mut v) }
@@ -116,7 +117,7 @@ priv fn naming(f: ui.TextField, given: str, plain: str, on: bool, mut v: ui.View
     let kind = if empty && given.len() == 0 { Kind.Off } else { Kind.Blood }
     let caret = on
     let note = if !empty { "The file is renamed too." } else if given.len() > 0 { "Without a name, it is called ${plain} again." } else { "Type a name to find it by." }
-    question(mut v, "Rename", .KeepName) { mut v =>
+    question(mut v, "Rename", QUESTION_W, .KeepName) { mut v =>
         name_box(f, caret, mut v)
         v.text("where", note, v.style(text_style(12.5, ui.FACE_REGULAR, look().muted)))
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -145,7 +146,7 @@ priv fn confirm(s: State, mut v: ui.View<Msg>) {
     for p in s.doomed { if std.text.ascii_lower_str(p).ends_with(".png") { pictures += 1 } }
     let one = if pictures == n { "screenshot" } else { "clip" }
     let title = if n == 1 { "Delete this ${one}?" } else if pictures > 0 && pictures < n { "Delete ${n} clips and screenshots?" } else { "Delete ${n} ${one}s?" }
-    question(mut v, title, .Keep) { mut v =>
+    question(mut v, title, QUESTION_W, .Keep) { mut v =>
         v.text("where", if n == 1 { "It goes to the recycle bin." } else { "They go to the recycle bin." }, v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.space()
@@ -156,10 +157,82 @@ priv fn confirm(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv const SHRINK_W: f32 = 560.0
+
+/// How to make a smaller copy of the open clip, and what that comes to.
+priv fn shrinking(k: Shrinking, mut v: ui.View<Msg>) {
+    let t = look()
+    let o = k.original
+    let c = k.choice
+    let plan = o.plan(c)
+    question(mut v, "Smaller copy", SHRINK_W, .ShrinkCancel) { mut v =>
+        v.text("why", "A copy to send where files may only be so large. This clip stays as it is.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.col("choices", ui.Box {}) { mut v =>
+            let labels: Vec<str> = []
+            let values: Vec<u32> = []
+            for mb in clip.LIMITS { labels.push("${mb} MB"); values.push(mb) }
+            labels.push("No limit")
+            values.push(0)
+            shrink_row(mut v, "limit", "Fit under", labels.view_of(), values.view_of(), c.limit, { n => .ShrinkLimit(n) })
+
+            let labels: Vec<str> = []
+            let values: Vec<u32> = []
+            if c.limit > 0 { labels.push("Best fit"); values.push(0) }
+            for l in o.lines() { labels.push("${l}p"); values.push(l) }
+            let lines = if c.lines == 0 { if c.limit > 0 { 0 } else { o.height } } else { plan.height }
+            shrink_row(mut v, "lines", "Resolution", labels.view_of(), values.view_of(), lines, { n => .ShrinkLines(n) })
+
+            let rates = o.rates()
+            if rates.len() > 1 {
+                let labels = ["${f} fps" for f in rates]
+                shrink_row(mut v, "fps", "Frame rate", labels.view_of(), rates.view_of(), plan.fps, { n => .ShrinkFps(n) })
+            }
+            // There with a limit too, so that nothing moves when one is chosen.
+            if c.limit == 0 { shrink_row(mut v, "quality", "Quality", ["Low", "Medium", "High"], [0, 1, 2], c.quality, { n => .ShrinkQuality(n) }) }
+            else {
+                v.row("quality", ui.Box { align: .Center, h: .Fixed(42.0), gap: 12.0 }) { mut v =>
+                    v.text("title", "Quality", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+                    v.space()
+                    v.text("most", "The most that fits", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+                }
+            }
+        }
+        v.col("result", ui.Box { gap: 4.0, style: v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), ..groove(10.0) }) }) { mut v =>
+            if plan.fits {
+                v.row("size", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.text("bytes", "About ${size_name(plan.bytes)}", v.style(text_style(16.0, ui.FACE_SEMIBOLD, t.text)))
+                    v.space()
+                    v.text("look", plan.look.name(), v.style(text_style(13.0, ui.FACE_MEDIUM, if plan.look == .Sharp || plan.look == .Good { t.text } else { warning() })))
+                }
+                v.text("what", "${plan.width} \u{d7} ${plan.height}, ${plan.fps} fps, ${clock(o.seconds)} long", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+            } else {
+                v.text("bytes", "Too long for ${c.limit} MB", v.style(text_style(16.0, ui.FACE_SEMIBOLD, warning())))
+                v.text("what", "${clock(o.seconds)} does not fit, even small. Trim it, or allow more.", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+            }
+        }
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "keep", "Cancel", .Glass, .ShrinkCancel)
+            button(mut v, "save", "Save copy", if plan.fits { Kind.Blood } else { Kind.Off }, .ShrinkNow)
+        }
+        v.key(.Enter, ui.Mods {}, .ShrinkNow)
+    }
+}
+
+/// A row of choices in the question for a smaller copy.
+priv fn shrink_row(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Msg) {
+    let t = look()
+    v.row(key, ui.Box { align: .Center, h: .Fixed(42.0), gap: 12.0 }) { mut v =>
+        v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        chips(mut v, labels, place_of(values, now), { i => change(values[i]) })
+    }
+}
+
 /// The first time Vial opens after a game, whether it should each time.
 priv fn ask_after_games(mut v: ui.View<Msg>) {
     let t = look()
-    question(mut v, "Open Vial when you close a game?", .Later) { mut v =>
+    question(mut v, "Open Vial when you close a game?", QUESTION_W, .Later) { mut v =>
         v.text("why", "You saved clips while you played, so Vial opened to show them. Should it do this every time?", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         v.text("later", "You can change this anytime in Settings.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -174,7 +247,7 @@ priv fn ask_after_games(mut v: ui.View<Msg>) {
 /// The first time a notice is clicked, whether to keep showing them.
 priv fn ask_news(mut v: ui.View<Msg>) {
     let t = look()
-    question(mut v, "Keep showing notifications?", .Later) { mut v =>
+    question(mut v, "Keep showing notifications?", QUESTION_W, .Later) { mut v =>
         v.text("why", "Each time you save a clip, recording or screenshot outside a game, Vial shows you a notification so that you can open it right away.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.space()
@@ -457,6 +530,11 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
                 button(mut v, "whole", "Undo trim", .Glass, .Whole)
                 button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }, .Blood, .Trim)
             }
+            if o.item.video {
+                if s.making.len() > 0 { button(mut v, "shrink", "Smaller copy, ${s.made / 10}%", .Off, .Shrink) }
+                else if narrow { icon_button(mut v, "shrink", "Smaller copy to send", "paperplane", .Shrink) }
+                else { button(mut v, "shrink", "Smaller copy", .Glass, .Shrink) }
+            }
             // The words of a trim need the room.
             tip = tip.or(tipped(mut v, "copy", .Copy) { mut v =>
                 if narrow { icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy) } else { button(mut v, "copy", "Copy", .Glass, .Copy) }
@@ -470,8 +548,8 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
             }
         }
     }
-    // A name is typed above.
-    if s.naming.is_some() { return tip }
+    // A name is typed above, or a smaller copy is chosen.
+    if s.naming.is_some() || s.shrink.is_some() { return tip }
     let none = ui.Mods {}
     v.key(.Escape, none, .Go(.Clips))
     v.key(.Delete, none, .Delete)
