@@ -6,6 +6,8 @@ pub enum Job {
     Scan { folder: str }
     View { path: str }
     Trim { path: str, from: f64, to: f64 }
+    /// Puts that part in a file of its own for the clipboard.
+    CopyCut { path: str, from: f64, to: f64 }
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
@@ -22,6 +24,8 @@ pub enum Done {
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
     Trimmed { path: str }
+    /// The part of a clip to copy is ready to go on the clipboard.
+    CutReady { path: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     Builds { stable: Option<Release>, found: Vec<Build> }
@@ -134,6 +138,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
         .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .CopyCut { path, from, to } => try { Done.CutReady(copy_cut(path, from, to, copies_folder())?) } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }

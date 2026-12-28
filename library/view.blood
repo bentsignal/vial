@@ -85,7 +85,8 @@ priv fn tipped(mut v: ui.View<Msg>, key: str, tip: Tip, body: |mut ui.View<Msg>|
 /// What a button does, under the pointer that rests on it.
 priv fn tooltip(s: State, mut v: ui.View<Msg>) {
     let t = look()
-    let text = match s.tip { .Copy => "Copy to clipboard", .Stable => "Add a copy to the clips of stable Vial", .Nothing => "" }
+    let trimmed = if s.open is .Some(o) { o.item.video && o.cut() } else { false }
+    let text = match s.tip { .Copy => if trimmed { "Copy the trimmed part to the clipboard" } else { "Copy to clipboard" }, .Stable => "Add a copy to the clips of stable Vial", .Nothing => "" }
     let w = v.measure_text(text, ui.Font.sized(12.5, ui.FACE_REGULAR)) + 24.0
     let h: f32 = 30.0
     let (x, y) = (s.tip_x, s.tip_y)
@@ -453,13 +454,13 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
                     if narrow { icon_button(mut v, "stable", "Copy to stable", "tray", .ToStable) } else { button(mut v, "stable", "Copy to stable", .Glass, .ToStable) }
                 }
             }
-            if o.from > 0.0 || o.to < o.item.seconds {
+            if o.cut() {
                 button(mut v, "whole", "Undo trim", .Glass, .Whole)
                 button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }, .Blood, .Trim)
             }
             // The words of a trim need the room.
             tip = tip.or(tipped(mut v, "copy", .Copy) { mut v =>
-                if narrow { icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy) } else { button(mut v, "copy", "Copy", .Glass, .Copy) }
+                if narrow { icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy) } else { button(mut v, "copy", if o.copying { "Copying" } else { "Copy" }, .Glass, .Copy) }
             })
             if narrow {
                 icon_button(mut v, "show", "Show in folder", "folder", .Reveal)

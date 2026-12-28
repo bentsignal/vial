@@ -183,17 +183,46 @@ pub fn trim(path: str, from: f64, to: f64) -> str needs { std.sys.Fs } fails { T
 }
 
 priv fn trim_file(path: str, from: f64, to: f64) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
+    let base = path[0..path.len() - 4].clone()
+    let new = "${base} trim.mp4"
+    let n: u64 = 2
+    while std.sys.Fs.exists(new)? { new = "${base} trim ${n}.mp4"; n += 1 }
+    cut_file(path, from, to, new)?
+    new
+}
+
+/// Where the parts of clips that are copied wait for the clipboard to let them go.
+pub fn copies_folder() -> str needs { win.Os, std.Unsafe } {
+    "${win.known_folder(win.FOLDER_LOCAL)}\\Temp\\${if win.is_dev() { "Vial Dev" } else { "Vial" }} copies"
+}
+
+/// Saves the part of a clip from `from` to `to` seconds in `folder`, under the clip's own name, for the
+/// clipboard. The part copied before is deleted: the clipboard holds one at a time.
+pub fn copy_cut(path: str, from: f64, to: f64, folder: str) -> str needs { std.sys.Fs } fails { TrimError } {
+    for f in entries(folder) { let _ = try { std.sys.Fs.remove("${folder}\\${f.name}")?; true } catch { std.sys.IoError { .. } => false } }
+    let first = "${folder}\\${last_part(path)}"
+    try {
+        // One that something still holds open stays.
+        let new = first.clone()
+        let n: u64 = 2
+        while std.sys.Fs.exists(new)? { new = numbered(first, n); n += 1 }
+        std.sys.Fs.make_dir_all(folder)?
+        cut_file(path, from, to, new)?
+        new
+    } catch {
+        clip.BadMovie { why } => fail TrimError { why: "This file cannot be trimmed: ${why}" }
+        std.sys.IoError { .. } => fail TrimError { why: "Could not write the trimmed part to copy" }
+    }
+}
+
+/// Writes the part of `path` from `from` to `to` seconds to `new`.
+priv fn cut_file(path: str, from: f64, to: f64, new: str) needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let whole = clip.parse(read_moov(source)?)?
     let m = whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64())
     if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
     let order = m.order()
-
-    let base = path[0..path.len() - 4].clone()
-    let new = "${base} trim.mp4"
-    let n: u64 = 2
-    while std.sys.Fs.exists(new)? { new = "${base} trim ${n}.mp4"; n += 1 }
     let part = "${new}.part"
     let done = try {
         let out = std.sys.Fs.open(part, .Truncate)?
@@ -210,5 +239,4 @@ priv fn trim_file(path: str, from: f64, to: f64) -> str needs { std.sys.Fs } fai
         fail std.sys.io_of(5, part)
     }
     std.sys.Fs.rename(part, new)?
-    new
 }
