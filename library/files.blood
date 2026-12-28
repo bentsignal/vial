@@ -178,8 +178,37 @@ pub struct TrimError { pub why: str }
 /// clip beside it. A screenshot is only cropped. `going` hears how far it is, in thousandths, and
 /// says whether to go on.
 pub fn trim(path: str, from: f64, to: f64, crop: Crop, going: |u64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
-    if std.text.ascii_lower_str(path).ends_with(".png") { return crop_picture(path, crop)? }
-    try { if crop.whole() { trim_file(path, from, to)? } else { crop_file(path, from, to, crop, going)? } } catch {
+    let new = try { beside(path, if crop.whole() { "trim" } else { "crop" })? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write the new clip" } }
+    edit(path, from, to, crop, new, going)?
+    new
+}
+
+/// Where the parts of clips that are copied wait for the clipboard to let them go.
+pub fn copies_folder() -> str needs { win.Os, std.Unsafe } {
+    "${win.known_folder(win.FOLDER_LOCAL)}\\Temp\\${if win.is_dev() { "Vial Dev" } else { "Vial" }} copies"
+}
+
+/// Saves what is kept of a clip or screenshot, as `trim` does, in `folder` and under its own name, for
+/// the clipboard. The one copied before is deleted: the clipboard holds one at a time.
+pub fn copy_cut(path: str, from: f64, to: f64, crop: Crop, folder: str, going: |u64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    for f in entries(folder) { let _ = try { std.sys.Fs.remove("${folder}\\${f.name}")?; true } catch { std.sys.IoError { .. } => false } }
+    let first = "${folder}\\${last_part(path)}"
+    let new = try {
+        // One that something still holds open stays.
+        let new = first.clone()
+        let n: u64 = 2
+        while std.sys.Fs.exists(new)? { new = numbered(first, n); n += 1 }
+        std.sys.Fs.make_dir_all(folder)?
+        new
+    } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not make the part to copy" } }
+    edit(path, from, to, crop, new, going)?
+    new
+}
+
+/// Writes what is kept of `path` to `new`.
+priv fn edit(path: str, from: f64, to: f64, crop: Crop, new: str, going: |u64| -> bool) needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    if std.text.ascii_lower_str(path).ends_with(".png") { return crop_picture(path, crop, new)? }
+    try { if crop.whole() { cut_file(path, from, to, new)? } else { crop_file(path, from, to, crop, new, going)? } } catch {
         clip.BadMovie { why } => fail TrimError { why: "This file cannot be ${if crop.whole() { "trimmed" } else { "cropped" }}: ${why}" }
         std.sys.IoError { .. } => fail TrimError { why: "Could not write the new clip" }
         TrimError { why } => fail TrimError { why }
@@ -196,15 +225,14 @@ priv fn beside(path: str, word: str) -> str needs { std.sys.Fs } fails { std.sys
     new
 }
 
-priv fn trim_file(path: str, from: f64, to: f64) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
+/// Writes the part of `path` from `from` to `to` seconds to `new`.
+priv fn cut_file(path: str, from: f64, to: f64, new: str) needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let whole = clip.parse(read_moov(source)?)?
     let m = whole.cut(seconds_in(from), seconds_in(to))
     if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
-    let new = beside(path, "trim")?
     write_movie(m, new, source, source)?
-    new
 }
 
 priv fn seconds_in(s: f64) -> i64 { (s * 10_000_000.0).to_i64() }
@@ -232,8 +260,8 @@ priv fn write_movie(m: clip.Movie, new: str, source: std.os.Fd, video: std.os.Fd
     std.sys.Fs.rename(part, new)?
 }
 
-/// Saves the part `crop` of a screenshot beside it.
-priv fn crop_picture(path: str, crop: Crop) -> str needs { std.sys.Fs } fails { TrimError } {
+/// Saves the part `crop` of a screenshot as `new`.
+priv fn crop_picture(path: str, crop: Crop, new: str) needs { std.sys.Fs } fails { TrimError } {
     try {
         let i = image.decode(std.sys.Fs.read(path)?, image.Caps {})?
         let (x, y, w, h) = crop.pixels(i.w, i.h)
@@ -244,10 +272,8 @@ priv fn crop_picture(path: str, crop: Crop) -> str needs { std.sys.Fs } fails { 
             pixels.push_bytes(i.pixels[at..at + row])
         }
         let png = image.png_encode(image.Image { w, h, pixels })?
-        let new = beside(path, "crop")?
         std.sys.Fs.write("${new}.part", png)?
         std.sys.Fs.rename("${new}.part", new)?
-        new
     } catch {
         std.sys.IoError { .. } => fail TrimError { why: "Could not write the cropped picture" }
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail TrimError { why: "This picture cannot be cropped" }
@@ -342,14 +368,13 @@ priv fn Recut.take(mut r: Recut, out: std.os.Fd, packets: Vec<win.Packet>) needs
 /// The new clip's pictures: their blocks, in the file they were written to, and how to decode them.
 priv struct Encoded { chunks: Vec<clip.Chunk>, config: Vec<u8> }
 
-priv fn crop_file(path: str, from: f64, to: f64, crop: Crop, going: |u64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { clip.BadMovie, std.sys.IoError, TrimError } {
+priv fn crop_file(path: str, from: f64, to: f64, crop: Crop, new: str, going: |u64| -> bool) needs { win.Os, std.Unsafe, std.sys.Fs } fails { clip.BadMovie, std.sys.IoError, TrimError } {
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let whole = clip.parse(read_moov(source)?)?
     let video = whole.streams[0].clone()
     if video.chunks.len() == 0 || video.width == 0 || video.height == 0 { fail clip.BadMovie { why: "it has no pictures" } }
     let codec = if win.encodable().any({ c => c == video.codec }) { video.codec } else { clip.Codec.H264 }
-    let new = beside(path, "crop")?
     let pictures = "${new}.video"
     let (from_t, to_t) = (seconds_in(from), seconds_in(to))
     let made = try { Result<Encoded, TrimError>.Ok(encode_part(path, pictures, video, codec, crop, from_t, to_t, going)?) } catch {
@@ -378,7 +403,6 @@ priv fn crop_file(path: str, from: f64, to: f64, crop: Crop, going: |u64| -> boo
     }
     forget(pictures)
     if move wrote is .Some(why) { fail TrimError { why } }
-    new
 }
 
 /// Decodes the clip at `path` from the keyframe before `from` to `to`, and encodes the part `crop` of

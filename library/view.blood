@@ -85,7 +85,15 @@ priv fn tipped(mut v: ui.View<Msg>, key: str, tip: Tip, body: |mut ui.View<Msg>|
 /// What a button does, under the pointer that rests on it.
 priv fn tooltip(s: State, mut v: ui.View<Msg>) {
     let t = look()
-    let text = match s.tip { .Copy => "Copy to clipboard", .Stable => "Add a copy to the clips of stable Vial", .Nothing => "" }
+    let text = match s.tip {
+        .Copy => if s.open is .Some(o) { copy_tip(o) } else { "Copy to clipboard" }
+        .Stable => "Add a copy to the clips of stable Vial"
+        .Crop => if s.open is .Some(o) { if o.cropping { "Keep the whole picture" } else { "Crop: keep part of the picture" } } else { "" }
+        .Show => "Show in folder"
+        .Delete => "Delete"
+        .Save => if s.open is .Some(o) { if o.item.video { "Save it as a new clip beside this one" } else { "Save it as a new screenshot beside this one" } } else { "" }
+        .Nothing => ""
+    }
     let w = v.measure_text(text, ui.Font.sized(12.5, ui.FACE_REGULAR)) + 24.0
     let h: f32 = 30.0
     let (x, y) = (s.tip_x, s.tip_y)
@@ -418,18 +426,33 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
     let stage = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x030102, 1.0)), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
-        v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
-            // Pressing the picture while choosing a crop is for the crop.
+        v.stack("stage", ui.Box { h: .Fixed(room_h), style: stage }) { mut v =>
+            // Pressing the picture while it is cropped is for the crop.
             if o.item.video && !o.broken && !o.cropping { v.on_click(.Play) }
-            if o.broken {
-                v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store, and AV1 clips the AV1 Video Extension.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
-            } else if !o.image.is_none() {
-                let (w, h) = contain(o.w, o.h, room_w, room_h)
-                v.stack("frame", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-                    v.image("picture", ui.Size { w, h }, o.image)
-                    if o.cropping || !o.crop.whole() { crop_box(o, w, h, mut v) }
+            v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if o.broken {
+                    v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store, and AV1 clips the AV1 Video Extension.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+                } else if !o.image.is_none() {
+                    // Cropped, the picture leaves room around it for the crop's frame, which can be held
+                    // from there too.
+                    let room = if o.cropping { CROP_ROOM } else { 0.0 }
+                    let (w, h) = contain(o.w, o.h, room_w - room * 2.0, room_h - room * 2.0)
+                    v.stack("frame", ui.Box { w: .Fixed(w + room * 2.0), h: .Fixed(h + room * 2.0) }) { mut v =>
+                        v.col("inset", ui.Box { h: .Fill, pad: ui.Insets.all(room) }) { mut v =>
+                            v.stack("picture", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+                                v.image("image", ui.Size { w, h }, o.image)
+                                if o.cropping { crop_box(o, w, h, mut v) }
+                            }
+                        }
+                        if o.cropping {
+                            v.rect("grab", ui.Box { h: .Fill })
+                            // Letting go needs nothing: the last move put the crop where it is.
+                            v.on_drag({ e => if e.kind is .Start | .Move { .Some(cropped_by(e)) } else { .None } })
+                        }
+                    }
                 }
             }
+            if o.cropping && !o.broken { crop_shapes(o, mut v) }
         }
         if o.item.video {
             v.col("times", ui.Box { gap: 6.0 }) { mut v =>
@@ -437,57 +460,45 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
                 timeline(o, room_w, mut v)
             }
         }
-        if o.cropping { crop_actions(o, mut v) } else { v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let narrow = room_w < 900.0
             if o.item.video {
                 if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
                 let volume = s.settings.player_volume
                 glyph_button(mut v, "mute", if volume > 0 { "Mute" } else { "Unmute" }, if volume == 0 { "\u{e74f}" } else if volume < 50 { "\u{e993}" } else { "\u{e767}" }, .Mute)
-                volume_bar(mut v, "volume", volume, 100.0, true, { n => .Volume(n) })
+                volume_bar(mut v, "volume", volume, if narrow { 64.0 } else { 100.0 }, true, { n => .Volume(n) })
                 if marked {
-                    if room_w < 900.0 { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
+                    if narrow { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
                     else { button(mut v, "marks", "Markers", .Glass, .Filter) }
                 }
                 v.text("time", "${clock(o.at)} of ${clock(o.item.seconds)}", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
             }
             v.space()
-            let narrow = room_w < 900.0
-            // First, so that the others are where they are in stable Vial.
-            if s.mine.is_some() {
-                tip = tipped(mut v, "stable", .Stable) { mut v =>
-                    if narrow { icon_button(mut v, "stable", "Copy to stable", "tray", .ToStable) } else { button(mut v, "stable", "Copy to stable", .Glass, .ToStable) }
-                }
+            // Only once something is cut away, and to the left of the rest, so that nothing moves.
+            if o.edited() {
+                button(mut v, "undo", "Undo", .Glass, .Undo)
+                tip = tip.or(tipped(mut v, "save", .Save) { mut v =>
+                    busy_button(mut v, "save", if narrow { "Save" } else { "Save as new" }, "Saving", .Blood, o.trimming, done_of(o), .Trim)
+                })
+                v.rect("apart", ui.Box { w: .Fixed(8.0), h: .Fixed(1.0) })
             }
-            let trimmed = o.item.video && (o.from > 0.0 || o.to < o.item.seconds)
-            let cropped = !o.crop.whole()
-            // Narrow, one button undoes both.
-            if narrow && trimmed && cropped { button(mut v, "whole", "Undo", .Glass, .Undo) } else {
-                if trimmed { button(mut v, "whole", "Undo trim", .Glass, .Whole) }
-                if cropped { button(mut v, "uncrop", "Undo crop", .Glass, .Uncrop) }
+            if s.mine.is_some() { tip = tip.or(tipped(mut v, "stable", .Stable) { mut v => icon_button(mut v, "stable", "Copy to stable", "tray", .ToStable) }) }
+            if !o.broken {
+                tip = tip.or(tipped(mut v, "crop", .Crop) { mut v =>
+                    toggle_button(mut v, "crop", "Crop", o.cropping, .Crop) { mut v => v.text("glyph", "\u{e7a8}", v.style(text_style(16.0, ICONS, if o.cropping { rgb(0xffffff, 1.0) } else { t.text }))) }
+                })
             }
-            if trimmed || cropped { button(mut v, "trim", save_label(o, trimmed, narrow), .Blood, .Trim) }
-            if !o.broken && !o.trimming {
-                if narrow { glyph_button(mut v, "crop", "Crop", "\u{e7a8}", .Crop) } else { button(mut v, "crop", "Crop", .Glass, .Crop) }
-            }
-            // The words of a trim need the room.
-            tip = tip.or(tipped(mut v, "copy", .Copy) { mut v =>
-                if narrow { icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy) } else { button(mut v, "copy", "Copy", .Glass, .Copy) }
+            tip = tip.or(tipped(mut v, "show", .Show) { mut v => icon_button(mut v, "show", "Show in folder", "folder", .Reveal) })
+            tip = tip.or(tipped(mut v, "delete", .Delete) { mut v =>
+                face_button(mut v, "delete", "Delete", .Delete) { mut v => v.system_symbol("icon", "trash", 16.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: warning() }) }
             })
-            if narrow {
-                icon_button(mut v, "show", "Show in folder", "folder", .Reveal)
-                icon_button(mut v, "delete", "Delete", "trash", .Delete)
-            } else {
-                button(mut v, "show", "Show in folder", .Glass, .Reveal)
-                button(mut v, "delete", "Delete", .Danger, .Delete)
-            }
-        } }
+            tip = tip.or(tipped(mut v, "copy", .Copy) { mut v => busy_button(mut v, "copy", "Copy", "Copying", .Glass, o.copying, done_of(o), .Copy) })
+        }
     }
     // A name is typed above.
     if s.naming.is_some() { return tip }
     let none = ui.Mods {}
-    if o.cropping {
-        v.key(.Escape, none, .Crop)
-        v.key(.Enter, none, .Crop)
-    } else { v.key(.Escape, none, .Go(.Clips)) }
+    v.key(.Escape, none, .Go(.Clips))
     if !o.broken { v.key(ui.KeyIn.Char { ch: 'c' }, none, .Crop) }
     v.key(.Delete, none, .Delete)
     v.key(ui.KeyIn.F { n: 2 }, none, .Rename)
@@ -503,74 +514,63 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
     tip
 }
 
-/// What the button that saves a new clip says.
-priv fn save_label(o: Opened, trimmed: bool, narrow: bool) -> str {
-    if o.trimming { return if o.saving > 0 && !o.crop.whole() { "Saving, ${o.saving / 10}%" } else { "Saving" } }
-    let length = o.to - o.from
-    let part = if length < 60.0 { "${tenths(length)} s" } else { clock(length) }
-    if narrow { return if trimmed { "Save ${part}" } else { "Save" } }
-    if !o.item.video { return "Save as a new screenshot" }
-    if !trimmed { return "Save as a new clip" }
-    "Save ${part} as a new clip"
+/// How far the file being made from the open clip has come, from 0 to 1.
+priv fn done_of(o: Opened) -> f32 { o.saving.to_f32() / 1000.0 }
+
+/// What Copy puts on the clipboard.
+priv fn copy_tip(o: Opened) -> str {
+    let cropped = !o.crop.whole()
+    if o.trimmed() && cropped { "Copy it trimmed and cropped" } else if o.trimmed() { "Copy the trimmed part" } else if cropped { "Copy it cropped" } else { "Copy to clipboard" }
 }
 
-/// While a crop is chosen: its shapes, and how to keep all of the picture or be done.
-priv fn crop_actions(o: Opened, mut v: ui.View<Msg>) {
-    let t = look()
-    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        if o.item.video {
-            if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
+/// Room around a cropped picture, for the crop's frame.
+priv const CROP_ROOM: f32 = 14.0
+
+/// The shapes a crop can be held to, over the top of the picture.
+priv fn crop_shapes(o: Opened, mut v: ui.View<Msg>) {
+    v.col("shapes", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        v.row("place", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { radius: 12.0, shadow_blur: 14.0, shadow_dy: 3.0, shadow_alpha: 0.6 }) }) { mut v =>
+            chips(mut v, SHAPES, o.shape.to_u64(), { i => .Shape(i.to_u32()) })
         }
-        v.text("how", "Drag over the picture to keep part of it", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
-        v.space()
-        chips(mut v, SHAPES, o.shape.to_u64(), { i => .Shape(i.to_u32()) })
-        if !o.crop.whole() { button(mut v, "uncrop", "Whole picture", .Glass, .Uncrop) }
-        button(mut v, "done", "Done", .Blood, .Crop)
     }
 }
 
-/// The part of the picture that is kept: what is not is darker. While it is chosen, it has a frame
-/// with corners to hold, and lines in thirds.
+/// The part of the picture that is kept, in a frame of blood with corners to hold and lines in thirds:
+/// what is not is darker.
 priv fn crop_box(o: Opened, w: f32, h: f32, mut v: ui.View<Msg>) {
     let c = o.crop
     let (x0, y0) = (c.x.to_f32() * w, c.y.to_f32() * h)
     let (x1, y1) = ((c.x + c.w).to_f32() * w, (c.y + c.h).to_f32() * h)
-    let dim = rgb(0x030102, if o.cropping { 0.6 } else { 0.82 })
+    let dim = rgb(0x030102, 0.62)
     v.stack("crop", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         v.decorative()
         for r in [ui.Rect.new(0.0, 0.0, w, y0), ui.Rect.new(0.0, y1, w, h - y1), ui.Rect.new(0.0, y0, x0, y1 - y0), ui.Rect.new(x1, y0, w - x1, y1 - y0)] {
             if r.w > 0.0 && r.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: r, fill: dim }) }
         }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y0, x1 - x0, y1 - y0), fill: ui.Color.clear(), border_w: 1.0, border_color: rgb(0xfff4f0, if o.cropping { 0.85 } else { 0.4 }) })
-        if o.cropping { crop_guides(x0, y0, x1, y1, mut v) }
-    }
-    if o.cropping {
-        v.rect("grab", ui.Box { w: .Fixed(w), h: .Fixed(h) })
-        // Letting go needs nothing: the last move put the crop where it is.
-        v.on_drag({ e => if e.kind is .Start | .Move { .Some(cropped_by(e)) } else { .None } })
-    }
-}
-
-/// Lines in thirds, and corners of blood to hold, three points thick, inside the frame.
-priv fn crop_guides(x0: f32, y0: f32, x1: f32, y1: f32, mut v: ui.View<Msg>) {
-    for k in [1.0f32, 2.0] {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 + (x1 - x0) * k / 3.0, y0, 1.0, y1 - y0), fill: rgb(0xfff4f0, 0.22) })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y0 + (y1 - y0) * k / 3.0, x1 - x0, 1.0), fill: rgb(0xfff4f0, 0.22) })
-    }
-    let arm = std.num.min(std.num.min(18.0, (x1 - x0) / 2.0), (y1 - y0) / 2.0)
-    let ink = rgb(0xe8202e, 1.0)
-    for (cx, cy, sx, sy) in [(x0, y0, 1.0f32, 1.0f32), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)] {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if sx > 0.0 { cx } else { cx - arm }, if sy > 0.0 { cy } else { cy - 3.0 }, arm, 3.0), fill: ink })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if sx > 0.0 { cx } else { cx - 3.0 }, if sy > 0.0 { cy } else { cy - arm }, 3.0, arm), fill: ink })
+        for k in [1.0f32, 2.0] {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 + (x1 - x0) * k / 3.0, y0, 1.0, y1 - y0), fill: rgb(0xfff4f0, 0.16) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y0 + (y1 - y0) * k / 3.0, x1 - x0, 1.0), fill: rgb(0xfff4f0, 0.16) })
+        }
+        // A dark line outside the frame keeps it apart from red in the picture.
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - 1.0, y0 - 1.0, x1 - x0 + 2.0, y1 - y0 + 2.0), fill: ui.Color.clear(), border_w: 1.0, border_color: rgb(0x000000, 0.55) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y0, x1 - x0, y1 - y0), fill: ui.Color.clear(), border_w: 1.0, border_color: crop_ink() })
+        let arm = std.num.min(std.num.min(16.0, (x1 - x0) / 2.0), (y1 - y0) / 2.0)
+        for (cx, cy, sx, sy) in [(x0, y0, 1.0f32, 1.0f32), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)] {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if sx > 0.0 { cx } else { cx - arm }, if sy > 0.0 { cy } else { cy - 3.0 }, arm, 3.0), fill: crop_ink() })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if sx > 0.0 { cx } else { cx - 3.0 }, if sy > 0.0 { cy } else { cy - arm }, 3.0, arm), fill: crop_ink() })
+        }
     }
 }
 
-/// A drag over the picture, in fractions of its size.
+priv fn crop_ink() -> ui.Color { rgb(0xe8202e, 1.0) }
+
+/// A drag over the picture and the room around it, in fractions of the picture's size.
 priv fn cropped_by(e: ui.DragEvent) -> Msg {
-    let (w, h) = (std.num.max(e.rect.w, 1.0), std.num.max(e.rect.h, 1.0))
+    let (left, top) = (e.rect.x + CROP_ROOM, e.rect.y + CROP_ROOM)
+    let (w, h) = (std.num.max(e.rect.w - CROP_ROOM * 2.0, 1.0), std.num.max(e.rect.h - CROP_ROOM * 2.0, 1.0))
     Msg.CropDrag {
-        start: e.kind == .Start, x0: (e.start_x - e.rect.x) / w, y0: (e.start_y - e.rect.y) / h
-        x1: (e.x - e.rect.x) / w, y1: (e.y - e.rect.y) / h, pw: e.rect.w, ph: e.rect.h
+        start: e.kind == .Start, x0: (e.start_x - left) / w, y0: (e.start_y - top) / h
+        x1: (e.x - left) / w, y1: (e.y - top) / h, pw: w, ph: h
     }
 }
 

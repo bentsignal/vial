@@ -19,8 +19,8 @@ namespace library
     pub tip: Tip = .Nothing
 }
 
-/// Buttons whose names alone could be mistaken for each other.
-@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable }
+/// Buttons whose names alone could be mistaken for each other, and those with only a picture.
+@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable, Crop, Show, Delete, Save }
 
 /// The header above the list.
 priv const TOP: f32 = 60.0

@@ -73,7 +73,8 @@ Trimming copies whole keyframe blocks and hides the rest with an edit list; noth
 clip or recording has to be: its pictures are decoded and encoded again on the graphics card (`win/decoder.blood`,
 `crop_file` in `library/files.blood`), behind every other program's work there (`Gpu.behind`), while its sound and
 marks are copied as a trim copies them. A small part is made larger, up to 720 lines, never past the clip's own
-size. A screenshot's crop is cut from its pixels. Crops are kept with the trims, in `cuts.json`.
+size. A screenshot's crop is cut from its pixels. Crops are kept with the trims, in `cuts.json`. Copy puts what is kept on the
+clipboard: it is made the same way, in a folder of its own in Temp (`copies_folder`).
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.

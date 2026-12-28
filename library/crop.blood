@@ -56,7 +56,8 @@ pub fn drag(start: Crop, hold: Hold, x0: f64, y0: f64, x1: f64, y1: f64, rules: 
     let (l, t, r, b) = (start.x, start.y, start.x + start.w, start.y + start.h)
     match hold {
         .Inside => Crop { x: clamp(l + dx, 0.0, 1.0 - start.w), y: clamp(t + dy, 0.0, 1.0 - start.h), w: start.w, h: start.h }
-        .New => corner(x0, y0, x1, y1, rules)
+        // It may start beside the picture.
+        .New => corner(clamp(x0, 0.0, 1.0), clamp(y0, 0.0, 1.0), x1, y1, rules)
         .TopLeft => corner(r, b, l + dx, t + dy, rules)
         .TopRight => corner(l, b, r + dx, t + dy, rules)
         .BottomLeft => corner(r, t, l + dx, b + dy, rules)
@@ -179,6 +180,11 @@ test "a crop moves within the picture and its corners keep the opposite one" {
     assert near(tiny.w, rules.least_w)
     let drawn = drag(c, .New, 0.1, 0.9, 0.3, 0.6, rules)
     assert near_crop(drawn, Crop { x: 0.1, y: 0.6, w: 0.2, h: 0.3 })
+}
+
+test "a crop drawn from beside the picture starts at its edge" {
+    let c = drag(Crop { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }, .New, -0.05, -0.1, 0.4, 0.3, Rules { aspect: 16.0 / 9.0 })
+    assert near_crop(c, Crop { x: 0.0, y: 0.0, w: 0.4, h: 0.3 })
 }
 
 test "a crop held to a shape keeps it in pixels" {
