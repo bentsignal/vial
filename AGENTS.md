@@ -69,6 +69,12 @@ A recording from start to stop follows the ring to the disk (`recorder/tape.bloo
 as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Vial was killed. Unlike a clip's, its `moov` is last.
 
+Trimming copies whole keyframe blocks and hides the rest with an edit list; nothing is encoded again. Cropping a
+clip or recording has to be: its pictures are decoded and encoded again on the graphics card (`win/decoder.blood`,
+`crop_file` in `library/files.blood`), behind every other program's work there (`Gpu.behind`), while its sound and
+marks are copied as a trim copies them. A small part is made larger, up to 720 lines, never past the clip's own
+size. A screenshot's crop is cut from its pixels. Crops are kept with the trims, in `cuts.json`.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.
   Without the second step the program has a console and no icon.

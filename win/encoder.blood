@@ -255,6 +255,31 @@ pub fn sample_bytes(sample: u64, scratch: u64) -> Vec<u8> needs { Os, std.Unsafe
     out
 }
 
+/// Encodes the pictures that wait, and returns every frame that is left. It takes no more after.
+pub fn Encoder.drain(mut e: Encoder) -> Vec<Packet> needs { Os, std.Unsafe } fails { Error } {
+    let done: Vec<Packet> = []
+    let waited: u32 = 0
+    while e.queue.len() > 0 && waited < 5000 {
+        for p in move e.poll()? { done.push(move p) }
+        if e.queue.len() > 0 { Api.sleep(1); waited += 1 }
+    }
+    // MFT_MESSAGE_COMMAND_DRAIN
+    ok(Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 1, 0), "finish encoding")?
+    waited = 0
+    while waited < 5000 {
+        let event: u64 = 0
+        let hr = Call.out2(method(e.events, IMFMediaEventGenerator_GetEvent), e.events, 1, mut event)
+        if hr.to_u32() == E_NO_EVENTS { Api.sleep(1); waited += 1; continue }
+        ok(hr, "wait for the encoder")?
+        let _ = Call.i1(method(event, IMFMediaEvent_GetType), event, e.scratch)
+        let kind = rd32(e.scratch, 0)
+        release(event)
+        if kind == METransformHaveOutput { if e.output()? is .Some(p) { done.push(p) } }
+        if kind == METransformDrainComplete { break }
+    }
+    move done
+}
+
 pub fn Encoder.close(e: Encoder) needs { Os, std.Unsafe } {
     let _ = Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 0, 0)
     let _ = Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 0x1000_0001, 0)

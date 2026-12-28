@@ -1,0 +1,134 @@
+/// Reads a clip's pictures back with Media Foundation's source reader, decoded on the graphics card,
+/// so that part of each can be encoded again. Pictures stay on the card.
+namespace win
+
+/// `MF_SOURCE_READER_FIRST_VIDEO_STREAM` and `MF_SOURCE_READER_ALL_STREAMS`.
+priv const FIRST_VIDEO: u64 = 0xffff_fffc
+priv const ALL_STREAMS: u64 = 0xffff_fffe
+priv const GUID_NULL: Guid = Guid { lo: 0, hi: 0 }
+
+pub struct Decoder { reader: u64, manager: u64, scratch: u64, pub w: u32, pub h: u32 }
+
+/// A picture: slice `slice` of `texture`, shown at `at` in the file's own time, which starts
+/// at its first frame whatever its edit list says. `close` lets the decoder have it back.
+pub struct Decoded { sample: u64, buffer: u64, pub texture: u64, pub slice: u32, pub at: i64 }
+
+pub fn Decoded.close(p: Decoded) needs { Os, std.Unsafe } {
+    release(p.texture)
+    release(p.buffer)
+    release(p.sample)
+}
+
+/// `MFCreateSourceReaderFromURL`, looked up when it is needed, so that the recorder never loads it.
+priv fn reader_from_url(path: str, attrs: u64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+    let dll = some(Api.load_library(wide("mfreadwrite.dll").view_of()), "load mfreadwrite.dll")?
+    let name: Vec<u8> = []
+    name.push_str("MFCreateSourceReaderFromURL")
+    name.push(0)
+    let fp = some(Api.proc_address(dll, name.view_of()), "find MFCreateSourceReaderFromURL")?
+    let url = Api.text_new(wide(path).view_of())
+    let reader: u64 = 0
+    let hr = Call.out2(fp, url, attrs, mut reader)
+    Api.text_free(url)
+    ok(hr, "open the clip to read it")?
+    reader
+}
+
+/// Opens `path` to decode its pictures on `gpu`, as NV12.
+pub fn Decoder.open(gpu: Gpu, path: str) -> Decoder needs { Os, std.Unsafe } fails { Error } {
+    let _ = Api.mf_startup(MF_VERSION, 1)
+    let token: u32 = 0
+    let manager: u64 = 0
+    ok(Api.mf_create_dxgi_manager(mut token, mut manager), "MFCreateDXGIDeviceManager")?
+    let shared = Call.i2(method(manager, IMFDXGIDeviceManager_ResetDevice), manager, gpu.device, token.to_u64())
+    if shared < 0 { release(manager) }
+    ok(shared, "share the graphics device")?
+    let attrs: u64 = 0
+    ok(Api.mf_create_attributes(mut attrs, 3), "MFCreateAttributes")?
+    let _ = set_unknown(attrs, MF_SOURCE_READER_D3D_MANAGER, manager)
+    let _ = set_u32(attrs, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+    let _ = set_u32(attrs, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+    let opened = try { Result<u64, Error>.Ok(reader_from_url(path, attrs)?) } catch { Error { what, hr } => .Err(Error { what, hr }) }
+    release(attrs)
+    let reader = match move opened { .Ok(r) => r, .Err(e) => { release(manager); fail e } }
+    let d = Decoder { reader, manager, scratch: zalloc(64), w: 0, h: 0 }
+    let failed = try { d.choose()?; Option<Error>.None } catch { Error { what, hr } => .Some(Error { what, hr }) }
+    if move failed is .Some(e) { d.close(); fail e }
+    move d
+}
+
+/// Only the picture, as NV12, and its size.
+priv fn Decoder.choose(mut d: Decoder) needs { Os, std.Unsafe } fails { Error } {
+    let r = d.reader
+    let _ = Call.i2(method(r, IMFSourceReader_SetStreamSelection), r, ALL_STREAMS, 0)
+    ok(Call.i2(method(r, IMFSourceReader_SetStreamSelection), r, FIRST_VIDEO, 1), "find the clip's picture")?
+    let t: u64 = 0
+    ok(Api.mf_create_media_type(mut t), "MFCreateMediaType")?
+    let _ = set_guid(t, MF_MT_MAJOR_TYPE, MFMediaType_Video)
+    let _ = set_guid(t, MF_MT_SUBTYPE, MFVideoFormat_NV12)
+    let hr = Call.i3(method(r, IMFSourceReader_SetCurrentMediaType), r, FIRST_VIDEO, 0, t)
+    release(t)
+    // HEVC and AV1 need Microsoft's extensions to be decoded.
+    ok(hr, "decode the clip")?
+    d.measure()?
+}
+
+priv fn Decoder.measure(mut d: Decoder) needs { Os, std.Unsafe } fails { Error } {
+    let r = d.reader
+    let t: u64 = 0
+    ok(Call.out2(method(r, IMFSourceReader_GetCurrentMediaType), r, FIRST_VIDEO, mut t), "read the clip's format")?
+    wr64(d.scratch, 0, 0)
+    let _ = Call.guid_1(method(t, IMFAttributes_GetUINT64), t, [MF_MT_FRAME_SIZE], d.scratch)
+    release(t)
+    let size = rd64(d.scratch, 0)
+    d.w = (size >> 32).to_u32()
+    d.h = (size & 0xffff_ffff).to_u32()
+    if d.w == 0 || d.h == 0 { fail Error { what: "read the size of the clip's picture", hr: 0x8000_4005u32 } }
+}
+
+/// Goes to the keyframe at or before `at`, in the file's own time.
+pub fn Decoder.seek(d: Decoder, at: i64) needs { Os, std.Unsafe } fails { Error } {
+    // A PROPVARIANT that holds a 64-bit number.
+    let v = d.scratch
+    for i in 0..3u64 { wr64(v, i * 8, 0) }
+    wr16(v, 0, 20)
+    wr64(v, 8, std.num.max(at, 0).to_u64())
+    ok(Call.guid_1(method(d.reader, IMFSourceReader_SetCurrentPosition), d.reader, [GUID_NULL], v), "go to the start of the part")?
+}
+
+/// The next picture, or none at the end of the clip.
+pub fn Decoder.next(mut d: Decoder) -> Option<Decoded> needs { Os, std.Unsafe } fails { Error } {
+    let s = d.scratch
+    loop {
+        for i in 0..4u64 { wr64(s, 24 + i * 8, 0) }
+        let r = d.reader
+        ok(Call.i6(method(r, IMFSourceReader_ReadSample), r, FIRST_VIDEO, 0, s + 24, s + 28, s + 32, s + 40), "decode a picture")?
+        let flags = rd32(s, 28)
+        let sample = rd64(s, 40)
+        if flags & 0x1 != 0 { release(sample); fail Error { what: "decode a picture", hr: 0x8000_4005u32 } }
+        // Its size may change, as it does where a recording's window was resized.
+        if flags & 0x20 != 0 { d.measure()? }
+        if sample == 0 {
+            if flags & 0x2 != 0 { return .None }
+            continue
+        }
+        let at = rd64(s, 32).to_i64()
+        let buffer: u64 = 0
+        let _ = Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buffer)
+        let dxgi = if buffer != 0 { query(buffer, IID_IMFDXGIBuffer) } else { 0 }
+        release(buffer)
+        if dxgi == 0 { release(sample); fail Error { what: "decode the clip on the graphics card", hr: 0x8000_4001u32 } }
+        let texture: u64 = 0
+        let _ = Call.guid_out(method(dxgi, IMFDXGIBuffer_GetResource), dxgi, [IID_ID3D11Texture2D], mut texture)
+        wr64(s, 48, 0)
+        let _ = Call.i1(method(dxgi, IMFDXGIBuffer_GetSubresourceIndex), dxgi, s + 48)
+        if texture == 0 { release(dxgi); release(sample); fail Error { what: "decode the clip on the graphics card", hr: 0x8000_4001u32 } }
+        return .Some(Decoded { sample, buffer: dxgi, texture, slice: rd32(s, 48), at })
+    }
+}
+
+pub fn Decoder.close(d: Decoder) needs { Os, std.Unsafe } {
+    release(d.reader)
+    release(d.manager)
+    Api.mem_free(d.scratch)
+}

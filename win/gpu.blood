@@ -52,6 +52,12 @@ pub fn Gpu.share(g: Gpu) -> Gpu needs { Os, std.Unsafe } {
     g
 }
 
+/// Lets every other program's work on the graphics card go first, games and recording included.
+pub fn Gpu.behind(g: Gpu) needs { Os, std.Unsafe } {
+    let dxgi = query(g.device, IID_IDXGIDevice)
+    if dxgi != 0 { let _ = Call.i1(method(dxgi, IDXGIDevice_SetGPUThreadPriority), dxgi, 0xffff_fff9u64); release(dxgi) }
+}
+
 /// Whether the driver was reset or the card removed.
 pub fn Gpu.lost(g: Gpu) -> bool needs { Os, std.Unsafe } { Call.i0(method(g.device, ID3D11Device_GetDeviceRemovedReason), g.device) < 0 }
 
@@ -145,13 +151,32 @@ pub fn Scaler.target(s: Scaler, texture: u64) -> u64 needs { Os, std.Unsafe } fa
 
 /// Draws `texture` to `target`, a view from `Scaler.target`.
 pub fn Scaler.draw(s: Scaler, texture: u64, target: u64) needs { Os, std.Unsafe } fails { Error } {
+    s.rect(ID3D11VideoContext_VideoProcessorSetStreamSourceRect, 0, 0, s.in_w.to_u64(), s.in_h.to_u64())
+    s.blt(texture, 0, target)?
+}
+
+/// Takes pictures in BT.709 at limited range, as clips are, in place of the screen's RGB.
+pub fn Scaler.from_video(s: Scaler) needs { Os, std.Unsafe } {
+    wr32(s.scratch, 0, 0x14)
+    let vc = s.gpu.video_context
+    let _ = Call.i3(method(vc, ID3D11VideoContext_VideoProcessorSetStreamColorSpace), vc, s.processor, 0, s.scratch)
+}
+
+/// Draws the part `w` by `h` at `x`, `y` of slice `slice` of `texture` over all of `target`.
+pub fn Scaler.draw_part(s: Scaler, texture: u64, slice: u32, target: u64, x: u32, y: u32, w: u32, h: u32) needs { Os, std.Unsafe } fails { Error } {
+    s.rect(ID3D11VideoContext_VideoProcessorSetStreamSourceRect, x.to_u64(), y.to_u64(), w.to_u64(), h.to_u64())
+    s.rect(ID3D11VideoContext_VideoProcessorSetStreamDestRect, 0, 0, s.out_w.to_u64(), s.out_h.to_u64())
+    s.blt(texture, slice, target)?
+}
+
+priv fn Scaler.blt(s: Scaler, texture: u64, slice: u32, target: u64) needs { Os, std.Unsafe } fails { Error } {
     let d = s.scratch
     for i in 0..4u64 { wr32(d, i * 4, if i == 1 { 1 } else { 0 }) }
+    wr32(d, 12, slice)
     let input: u64 = 0
     let vd = s.gpu.video_device
     let vc = s.gpu.video_context
     ok(Call.out4(method(vd, ID3D11VideoDevice_CreateVideoProcessorInputView), vd, texture, s.enumerator, d, mut input), "CreateVideoProcessorInputView")?
-    s.rect(ID3D11VideoContext_VideoProcessorSetStreamSourceRect, 0, 0, s.in_w.to_u64(), s.in_h.to_u64())
     for i in 0..9u64 { wr64(d, i * 8, 0) }
     wr32(d, 0, 1)
     wr64(d, D3D11_VIDEO_PROCESSOR_STREAM_pInputSurface, input)

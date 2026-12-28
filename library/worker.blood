@@ -5,7 +5,8 @@ namespace library
 pub enum Job {
     Scan { folder: str }
     View { path: str }
-    Trim { path: str, from: f64, to: f64 }
+    /// Saves part of a clip, or of its picture, as a new one.
+    Trim { path: str, from: f64, to: f64, crop: Crop }
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
@@ -31,6 +32,8 @@ pub enum Done {
 
 pub struct Inbox {
     pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
+    /// How far a crop is, in thousandths.
+    pub saving: u64 = 0
     /// The files whose thumbnails are missing, most wanted first, and those being made.
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
@@ -129,7 +132,10 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
-        .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .Trim { path, from, to, crop } => {
+            let _ = saving(d, 0)
+            try { Done.Trimmed(trim(path, from, to, crop, { n => saving(d, n) })?) } catch { TrimError { why } => .Failed(why) }
+        }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }
@@ -150,6 +156,9 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
         }
     }
 }
+
+/// Records how far a crop is. False when it is time to stop.
+priv fn saving(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.saving = n; !i.quit } }
 
 /// Records how much of an update has arrived. False when it is time to stop.
 priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !i.quit } }
