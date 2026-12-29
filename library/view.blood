@@ -438,7 +438,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
                 if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
                 let volume = s.settings.player_volume
                 glyph_button(mut v, "mute", if volume > 0 { "Mute" } else { "Unmute" }, if volume == 0 { "\u{e74f}" } else if volume < 50 { "\u{e993}" } else { "\u{e767}" }, .Mute)
-                volume_bar(mut v, "volume", volume, 100.0, true, { n => .Volume(n) })
+                volume_bar(mut v, "volume", volume, 100, 100.0, true, { n => .Volume(n) })
                 if marked {
                     if room_w < 900.0 { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
                     else { button(mut v, "marks", "Markers", .Glass, .Filter) }
@@ -719,9 +719,20 @@ priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u
         switch(mut v, "switch", title, on, toggle)
         v.row("volume", ui.Box { h: .Fill, align: .Center, gap: 10.0, style: beside }) { mut v =>
             v.space()
-            volume_bar(mut v, "slider", volume, 150.0, on, { n => .Set(change(n)) })
+            volume_bar(mut v, "slider", volume, 100, 150.0, on, { n => .Set(change(n)) })
             v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, if on { t.text } else { t.subtle }))) }
         }
+    }
+}
+
+/// How loud the microphone is, up to twice, with its slider where the sounds' are.
+priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) {
+    let t = look()
+    v.row("micvolume", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 76.0, bottom: 0.0 } }) { mut v =>
+        v.text("title", "Microphone volume", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        volume_bar(mut v, "slider", volume, 200, 150.0, true, { n => .Set(.MicrophoneVolume(n)) })
+        v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, t.text))) }
     }
 }
 
@@ -783,7 +794,11 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         section(mut v, "sound", "Sound", "") { mut v =>
             switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
             switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
-            if c.microphone { microphones(s, mut v) }
+            if c.microphone {
+                microphones(s, mut v)
+                microphone_volume(mut v, c.microphone_volume)
+                switch(mut v, "noise", "Take out background noise", c.noise_suppression, .Set(.NoiseSuppression))
+            }
             sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }

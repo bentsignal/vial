@@ -1,0 +1,310 @@
+/// What is done to the microphone before it is mixed: its volume, and, if wanted, the steady noise
+/// around the voice taken out (fans, hum, hiss). It learns what is always there and turns down
+/// what is not louder than that, band by band, so the voice stays and the room goes quiet.
+namespace clip
+
+/// Samples in one look at the sound, and how far apart the looks are, at 48 kHz.
+priv const SPAN: u64 = 1024
+priv const HOP: u64 = 512
+priv const BANDS: u64 = SPAN / 2 + 1
+
+/// How fast the noise that is learned may grow, each look: about 3 dB a second. Voices come and go
+/// quicker than that, so they are not taken for noise; a fan that starts is learned in seconds.
+priv const RISE: f32 = 1.0074
+/// The quietest the sound settles at is below its average: this makes up for it.
+priv const BIAS: f32 = 2.0
+/// How much a band keeps of how clean it was a moment ago. Higher is smoother and less watery.
+priv const STEADY: f32 = 0.98
+/// Noise is turned down this far and no further, about 20 dB: below that it sounds hollow.
+priv const FLOOR: f32 = 0.1
+
+/// A microphone's sound on its way to the mix.
+pub struct Voice {
+    /// How loud, as a factor, and whether the noise is taken out.
+    pub gain: f32 = 1.0
+    pub clean: bool = false
+    /// The gain now, which follows `gain` so that a change does not click.
+    level: f32 = 1.0
+    /// The clock's sample after the last one heard, or -1 before the first.
+    next: i64 = -1
+    cleaner: Option<Cleaner> = .None
+}
+
+/// Takes interleaved stereo that starts at sample `at` of the clock, and gives back what goes in the
+/// mix and where. Without cleaning that is the same place; cleaning keeps a look's worth to itself
+/// and gives back what came before.
+pub fn Voice.feed(mut v: Voice, at: i64, move sound: Vec<f32>) -> (i64, Vec<f32>) {
+    let jumped = at != v.next
+    v.next = at + (sound.len() / 2).to_i64()
+    if !v.clean {
+        v.cleaner = .None
+        v.loudness(mut sound)
+        return (at, move sound)
+    }
+    if jumped || v.cleaner.is_none() { v.cleaner = .Some(Cleaner.new(at)) }
+    let .Some(c) = std.mem.take(mut v.cleaner) else { return (at, []) }
+    let cleaner = move c
+    let (from, out) = cleaner.feed(sound)
+    v.cleaner = .Some(move cleaner)
+    let out = move out
+    v.loudness(mut out)
+    (from, move out)
+}
+
+priv fn Voice.loudness(mut v: Voice, mut sound: Vec<f32>) {
+    if v.level == v.gain && v.gain == 1.0 { return }
+    for i in 0..sound.len() / 2 {
+        // A fiftieth of a second to get there.
+        v.level += (v.gain - v.level) * 0.001
+        if std.f32.abs(v.gain - v.level) < 0.0001 { v.level = v.gain }
+        sound[i * 2] *= v.level
+        sound[i * 2 + 1] *= v.level
+    }
+}
+
+/// Taking the noise out. A microphone is one voice, so this works on left and right together.
+priv struct Cleaner {
+    /// The last `SPAN` samples heard, and what comes out of them so far. New ones go in the last `HOP`,
+    /// from sample `next` of the clock on.
+    heard: Vec<f32>
+    out: Vec<f32>
+    /// How many of `heard` are new since the last look.
+    fresh: u64 = 0
+    next: i64
+    fft: Fft
+    re: Vec<f32>
+    im: Vec<f32>
+    /// For each band: how loud it was lately, the noise in it, and how much of it was voice.
+    power: Vec<f32>
+    noise: Vec<f32>
+    clean: Vec<f32>
+    started: bool = false
+}
+
+priv fn Cleaner.new(at: i64) -> Cleaner {
+    Cleaner {
+        heard: Vec.filled(SPAN, 0.0f32), out: Vec.filled(SPAN, 0.0f32), next: at, fft: Fft.new(SPAN)
+        re: Vec.filled(SPAN, 0.0f32), im: Vec.filled(SPAN, 0.0f32)
+        power: Vec.filled(BANDS, 0.0f32), noise: Vec.filled(BANDS, 0.0f32), clean: Vec.filled(BANDS, 0.0f32)
+    }
+}
+
+/// Hears stereo and gives back the cleaned stereo it has finished, from the sample it starts at.
+priv fn Cleaner.feed(mut c: Cleaner, sound: [f32]) -> (i64, Vec<f32>) {
+    let from = c.next - (SPAN - HOP).to_i64()
+    let done: Vec<f32> = Vec.with_capacity(sound.len() + HOP * 2)
+    for i in 0..sound.len() / 2 {
+        c.heard[SPAN - HOP + c.fresh] = (sound[i * 2] + sound[i * 2 + 1]) * 0.5
+        c.fresh += 1
+        if c.fresh < HOP { continue }
+        c.look()
+        for k in 0..HOP { done.push(c.out[k]); done.push(c.out[k]) }
+        c.heard.copy_within(0, HOP, SPAN - HOP)
+        c.out.copy_within(0, HOP, SPAN - HOP)
+        for k in SPAN - HOP..SPAN { c.out[k] = 0.0 }
+        c.fresh = 0
+    }
+    c.next += (done.len() / 2).to_i64()
+    (from, move done)
+}
+
+/// One look at the last `SPAN` samples: what is noise is turned down, and the rest added to `out`.
+priv fn Cleaner.look(mut c: Cleaner) {
+    for k in 0..SPAN { c.re[k] = c.heard[k] * c.fft.window[k]; c.im[k] = 0.0 }
+    c.fft.forward(mut c.re, mut c.im)
+    for b in 0..BANDS {
+        let p = c.re[b] * c.re[b] + c.im[b] * c.im[b]
+        if !c.started { c.power[b] = p; c.noise[b] = std.f32.max(p, 1e-12) }
+        c.power[b] = 0.7 * c.power[b] + 0.3 * p
+        c.noise[b] = if c.power[b] < c.noise[b] { std.f32.max(c.power[b], 1e-12) } else { c.noise[b] * RISE }
+        let noise = c.noise[b] * BIAS
+        // How much louder than the noise the band is now, and was a moment ago once cleaned.
+        let now = p / noise
+        let voice = STEADY * c.clean[b] / noise + (1.0 - STEADY) * std.f32.max(now - 1.0, 0.0)
+        let keep = std.f32.max(voice / (1.0 + voice), FLOOR)
+        c.clean[b] = keep * keep * p
+        c.re[b] *= keep
+        c.im[b] *= keep
+        if b > 0 && b < SPAN / 2 {
+            c.re[SPAN - b] *= keep
+            c.im[SPAN - b] *= keep
+        }
+    }
+    c.started = true
+    c.fft.inverse(mut c.re, mut c.im)
+    for k in 0..SPAN { c.out[k] += c.re[k] * c.fft.window[k] }
+}
+
+/// A Fourier transform of one size, with what it needs worked out once.
+priv struct Fft { n: u64, cos: Vec<f32>, sin: Vec<f32>, order: Vec<u64>, window: Vec<f32> }
+
+priv fn Fft.new(n: u64) -> Fft {
+    let f = Fft { n, cos: [], sin: [], order: [], window: [] }
+    for k in 0..n / 2 {
+        let (s, c) = std.f32.sin_cos(0.0 - std.f32.TAU * k.to_f32() / n.to_f32())
+        f.cos.push(c)
+        f.sin.push(s)
+    }
+    let bits: u64 = 0
+    while 1u64 << bits < n { bits += 1 }
+    for i in 0..n {
+        let r: u64 = 0
+        for b in 0..bits { r |= (i >> b & 1) << (bits - 1 - b) }
+        f.order.push(r)
+    }
+    // The square root of a Hann window, before and after: two halves that overlap add up to one.
+    for k in 0..n { f.window.push(std.f32.sin(std.f32.PI * k.to_f32() / n.to_f32())) }
+    move f
+}
+
+priv fn Fft.forward(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) { f.run(mut re, mut im, 1.0) }
+
+/// Back again, scaled so that one after the other changes nothing.
+priv fn Fft.inverse(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
+    f.run(mut re, mut im, -1.0)
+    let scale = 1.0 / f.n.to_f32()
+    for i in 0..f.n { re[i] *= scale; im[i] *= scale }
+}
+
+priv fn Fft.run(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>, way: f32) {
+    let n = f.n
+    for i in 0..n {
+        let j = f.order[i]
+        if j > i {
+            let t = re[i]; re[i] = re[j]; re[j] = t
+            let t = im[i]; im[i] = im[j]; im[j] = t
+        }
+    }
+    let size: u64 = 2
+    while size <= n {
+        let half = size / 2
+        let stride = n / size
+        let start: u64 = 0
+        while start < n {
+            for k in 0..half {
+                let wr = f.cos[k * stride]
+                let wi = f.sin[k * stride] * way
+                let a = start + k
+                let b = a + half
+                let tr = re[b] * wr - im[b] * wi
+                let ti = re[b] * wi + im[b] * wr
+                re[b] = re[a] - tr
+                im[b] = im[a] - ti
+                re[a] += tr
+                im[a] += ti
+            }
+            start += size
+        }
+        size *= 2
+    }
+}
+
+/// Noise for the tests, the same every time.
+priv struct Hiss { a: u32 = 1 }
+
+priv fn Hiss.next(mut h: Hiss) -> f32 {
+    h.a = h.a.wrapping_mul(1664525).wrapping_add(1013904223)
+    (h.a >> 8).to_f32() / 16_777_216.0 - 0.5
+}
+
+/// Stereo of a tone, as loud as `tone`, and noise, as loud as `noise`, from sample `from` on.
+priv fn noisy(mut h: Hiss, from: u64, frames: u64, tone: f32, noise: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in from..from + frames {
+        let x = tone * std.f32.sin(std.f32.TAU * 440.0 * i.to_f32() / 48_000.0) + noise * h.next()
+        out.push(x)
+        out.push(x)
+    }
+    out
+}
+
+/// Feeds 10 ms at a time, as Windows hands it over, and keeps what comes out at the clock's places.
+priv fn through(mut v: Voice, seconds: u64, tone: f32, noise: f32) -> Vec<f32> {
+    let h = Hiss {}
+    let heard: Vec<f32> = Vec.filled(seconds * 48_000, 0.0f32)
+    for p in 0..seconds * 100 {
+        let (at, out) = v.feed((p * 480).to_i64(), noisy(mut h, p * 480, 480, tone, noise))
+        for i in 0..out.len() / 2 {
+            let t = at + i.to_i64()
+            if t >= 0 && t.to_u64() < heard.len() { heard[t.to_u64()] += out[i * 2] }
+        }
+    }
+    heard
+}
+
+priv fn loudness_of(x: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for s in x { sum += s * s }
+    std.f32.sqrt(sum / x.len().to_f32())
+}
+
+/// How strong a 440 Hz tone is in `x`, which starts at sample `from`.
+priv fn tone_in(x: [f32], from: u64) -> f32 {
+    let s: f32 = 0.0
+    let c: f32 = 0.0
+    for i in 0..x.len() {
+        let (a, b) = std.f32.sin_cos(std.f32.TAU * 440.0 * (from + i).to_f32() / 48_000.0)
+        s += x[i] * a
+        c += x[i] * b
+    }
+    2.0 * std.f32.sqrt(s * s + c * c) / x.len().to_f32()
+}
+
+test "the transform goes there and back" {
+    let f = Fft.new(16)
+    let re: Vec<f32> = []
+    let im: Vec<f32> = Vec.filled(16, 0.0f32)
+    for i in 0..16u64 { re.push((i * 7 % 5).to_f32() - 2.0) }
+    let first = re.clone()
+    f.forward(mut re, mut im)
+    // The first band is the sum.
+    let sum: f32 = 0.0
+    for x in first { sum += x }
+    assert std.f32.abs(re[0] - sum) < 0.001
+    f.inverse(mut re, mut im)
+    for i in 0..16u64 { assert std.f32.abs(re[i] - first[i]) < 0.0001 && std.f32.abs(im[i]) < 0.0001 }
+}
+
+test "without cleaning the sound is only made louder or quieter" {
+    let v = Voice {}
+    let (at, out) = v.feed(100, [0.5, -0.5, 0.25, 0.0])
+    assert at == 100 && out == [0.5, -0.5, 0.25, 0.0]
+    v.gain = 2.0
+    let heard = through(mut v, 1, 0.0, 0.2)
+    let again = through(mut Voice {}, 1, 0.0, 0.2)
+    assert std.f32.abs(heard[40_000] - again[40_000] * 2.0) < 0.0001
+}
+
+test "steady noise is taken out" {
+    let v = Voice { clean: true }
+    let heard = through(mut v, 4, 0.0, 0.1)
+    let before = loudness_of(through(mut Voice {}, 4, 0.0, 0.1)[96_000..192_000])
+    let after = loudness_of(heard[96_000..192_000])
+    // At least 15 dB quieter.
+    assert after < before * 0.18
+}
+
+test "a voice over the noise stays, in its place" {
+    let v = Voice { clean: true }
+    // Two seconds of noise, then the tone comes in over it.
+    let h = Hiss {}
+    let heard: Vec<f32> = Vec.filled(4 * 48_000, 0.0f32)
+    for p in 0..400u64 {
+        let tone: f32 = if p < 200 { 0.0 } else { 0.3 }
+        let (at, out) = v.feed((p * 480).to_i64(), noisy(mut h, p * 480, 480, tone, 0.05))
+        for i in 0..out.len() / 2 {
+            let t = at + i.to_i64()
+            if t >= 0 && t.to_u64() < heard.len() { heard[t.to_u64()] += out[i * 2] }
+        }
+    }
+    let kept = tone_in(heard[120_000..168_000], 120_000)
+    assert kept > 0.27 && kept < 0.31
+}
+
+test "a jump in the clock starts afresh, and the sound lands where it was heard" {
+    let v = Voice { clean: true }
+    let h = Hiss {}
+    let _ = v.feed(0, noisy(mut h, 0, 4800, 0.3, 0.0))
+    let (at, out) = v.feed(1_000_000, noisy(mut h, 0, 4800, 0.3, 0.0))
+    assert at == 1_000_000 - (SPAN - HOP).to_i64() && out.len() == 4608 * 2
+}
