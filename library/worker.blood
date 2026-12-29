@@ -13,6 +13,8 @@ pub enum Job {
     Builds
     /// Copies clips from a dev build to the released Vial's.
     ToStable { paths: Vec<str> }
+    /// Makes a sound of the user's own of a file they picked, for number `which` of `clip.SOUNDS`.
+    Sound { which: u64, from: str }
 }
 
 pub enum Done {
@@ -26,6 +28,8 @@ pub enum Done {
     NoBuilds { why: str }
     /// How many were copied, and how many of them were there already.
     ToStable { copied: u64, there: u64, failed: u64 }
+    /// The sound made of what the user picked, as Vial plays it.
+    Sound { which: u64, file: str }
     Failed { why: str }
 }
 
@@ -141,6 +145,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             }
             .ToStable { copied, there, failed }
         }
+        .Sound { which, from } => make_sound(which, from)
         .Builds => try { let (stable, found) = list_builds()?; Done.Builds { stable, found } } catch { win.Error { what, .. } => .NoBuilds("Could not ${what}") }
         .Fetch(release) => try {
             Done.Fetched(fetch(release, { n => note(d, n) })?)
@@ -149,6 +154,21 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             std.sys.IoError { .. } => .Failed("Could not save the update")
         }
     }
+}
+
+/// A sound fit to answer a press, of the file at `from`, in a folder of its own: the recorder reads it
+/// again only when its name is new.
+priv fn make_sound(which: u64, from: str) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let heard = try { win.hear(from, clip.CHIME_SECONDS)? } catch { win.Error { .. } => return .Failed("Vial cannot play that file. Try a WAV or MP3.") }
+    let wav = clip.chime_of(heard.pcm.view_of(), heard.rate, heard.channels)
+    if wav.len() == 0 { return .Failed("Nothing can be heard in that file") }
+    let folder = "${win.sounds_folder()}\\${win.now()}"
+    let file = "${folder}\\${clip.chime_name(from)}.wav"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(file, wav)?
+        Done.Sound { which, file }
+    } catch { std.sys.IoError { .. } => .Failed("Could not keep the sound") }
 }
 
 /// Records how much of an update has arrived. False when it is time to stop.

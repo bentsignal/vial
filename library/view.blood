@@ -725,6 +725,28 @@ priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u
     }
 }
 
+/// One of the sounds under its switch: which it is, Vial's or the user's, to hear it and to change it.
+priv fn chime_row(s: State, n: u64, mut v: ui.View<Msg>) {
+    let t = look()
+    let file = s.settings.sound_file(n)
+    v.row_ix(n, ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ui.Insets { left: 32.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        v.text("what", clip.SOUNDS[n], v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        v.space()
+        v.text("name", if file.len() == 0 { "Vial's sound" } else { cut_short(clip.chime_name(file), 28) }, v.style(text_style(12.5, ui.FACE_REGULAR, if file.len() == 0 { t.subtle } else { t.text })))
+        // Beside its name, so the other buttons stay where they are.
+        if file.len() > 0 { icon_button(mut v, "vial", "Use Vial's sound", "xmark", .VialSound(n)) }
+        glyph_button(mut v, "play", "Play", "\u{e768}", .TrySound(n))
+        button(mut v, "change", "Change", .Glass, .PickSound(n))
+    }
+}
+
+/// `text`, or as much of it as fits in `most` letters and an ellipsis.
+priv fn cut_short(text: str, most: u64) -> str {
+    let chars = std.utf16.utf8_to_utf16(text)
+    if chars.len() <= most { return text.clone() }
+    "${std.utf16.utf16_to_utf8_lossy(chars[0..most - 1])}\u{2026}"
+}
+
 priv fn deck_row(mut v: ui.View<Msg>) {
     let t = look()
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v =>
@@ -780,12 +802,14 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             switch(mut v, "marks", "Show kills and deaths on Counter-Strike clips", c.marks, .Set(.Marks))
             switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
         }
-        section(mut v, "sound", "Sound", "") { mut v =>
+        section(mut v, "sound", "Sound", "Change a sound to play one of your own: any sound file, up to ${clip.CHIME_SECONDS} seconds of it.") { mut v =>
             switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
             switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
             if c.microphone { microphones(s, mut v) }
             sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
+            if c.clip_sound { for n in [0u64, 2, 3, 4] { chime_row(s, n, mut v) } }
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
+            if c.screenshot_sound { chime_row(s, 1, mut v) }
         }
         section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which is red while Vial records. They work whatever window is in front.") { mut v =>
             deck_row(mut v)

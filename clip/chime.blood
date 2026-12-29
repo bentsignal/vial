@@ -1,0 +1,165 @@
+/// The user's own sounds, played in place of Vial's when a clip, screenshot, recording or mark is asked
+/// for. The window makes each of them from a file the user picks: a plain WAV that the recorder plays as
+/// it does its own, 16-bit samples after a header of 44 bytes.
+namespace clip
+
+/// What each sound answers, in the order the recorder numbers them (`win.ASK_SOUND`).
+pub const SOUNDS: [str; 5] = ["Clip", "Screenshot", "Start recording", "Stop recording", "Marker"]
+
+/// How long a sound may be, in seconds. It answers a press, and a long one only gets in the way.
+pub const CHIME_SECONDS: u32 = 5
+
+/// Quieter than this, out of 32768, is silence before the sound starts: it is cut, so that the sound comes
+/// at once, as Vial's own do.
+priv const HUSH: i32 = 160
+/// Quieter than this at the end is nothing at all.
+priv const NOTHING: i32 = 8
+
+/// A sound fit to answer a press, from `pcm`: 16-bit samples of `channels` that take turns, at `rate`.
+/// It comes at once, without the silence it had before it, has two channels at most and is no longer than
+/// `CHIME_SECONDS`. It is shaped as Vial's own are: it fades out, with a moment of silence before and
+/// after. Without that, `win.Echo` misses the first and last hundredths of a second, which click in
+/// recordings. Empty when nothing is heard in it.
+pub fn chime_of(pcm: [u8], rate: u32, channels: u32) -> Vec<u8> {
+    if channels == 0 || rate == 0 { return [] }
+    let from = channels.to_u64()
+    let to = std.num.min(from, 2)
+    let frames = pcm.len() / (2 * from)
+    let r = rate.to_u64()
+    let first: u64 = 0
+    while first < frames && !loud(pcm, first * from, to, HUSH) { first += 1 }
+    if first == frames { return [] }
+    // A little before, so the sound keeps its start.
+    first -= std.num.min(first, r / 200)
+    let end = frames
+    while end > first && !loud(pcm, (end - 1) * from, to, NOTHING) { end -= 1 }
+    let most = r * CHIME_SECONDS.to_u64()
+    let cut = end - first > most
+    if cut { end = first + most }
+    let lead = r / 40
+    let fade = if cut { r / 16 } else { r / 25 }
+    let n = end - first
+    let out: Vec<u8> = Vec.with_capacity(44 + (2 * lead + n) * to * 2)
+    header(mut out, rate, to.to_u32(), (2 * lead + n) * to * 2)
+    for _ in 0..lead * to * 2 { out.push(0) }
+    for f in first..end {
+        let left = end - f
+        for c in 0..to {
+            let x = sample(pcm, f * from + c)
+            let y = if left < fade { x * left.to_i32() / fade.to_i32() } else { x }
+            let u = (y & 0xffff).to_u32()
+            out.push((u & 0xff).to_u8())
+            out.push((u >> 8).to_u8())
+        }
+    }
+    for _ in 0..lead * to * 2 { out.push(0) }
+    out
+}
+
+/// Whether any of `channels` samples from the `at`th is louder than `under`.
+priv fn loud(pcm: [u8], at: u64, channels: u64, under: i32) -> bool {
+    for c in 0..channels { let x = sample(pcm, at + c); if x > under || x < 0 - under { return true } }
+    false
+}
+
+/// The `i`th 16-bit sample.
+priv fn sample(pcm: [u8], i: u64) -> i32 {
+    let raw = pcm[i * 2].to_i32() | pcm[i * 2 + 1].to_i32() << 8
+    if raw >= 0x8000 { raw - 0x10000 } else { raw }
+}
+
+priv fn header(mut out: Vec<u8>, rate: u32, channels: u32, bytes: u64) {
+    let n = bytes.to_u32()
+    out.push_str("RIFF")
+    le32(mut out, 36 + n)
+    out.push_str("WAVEfmt ")
+    le32(mut out, 16)
+    // PCM
+    le16(mut out, 1)
+    le16(mut out, channels)
+    le32(mut out, rate)
+    le32(mut out, rate * channels * 2)
+    le16(mut out, channels * 2)
+    le16(mut out, 16)
+    out.push_str("data")
+    le32(mut out, n)
+}
+
+priv fn le16(mut out: Vec<u8>, v: u32) { out.push((v & 0xff).to_u8()); out.push((v >> 8 & 0xff).to_u8()) }
+priv fn le32(mut out: Vec<u8>, v: u32) { le16(mut out, v & 0xffff); le16(mut out, v >> 16) }
+
+priv fn at16(b: [u8], at: u64) -> u32 { b[at].to_u32() | b[at + 1].to_u32() << 8 }
+priv fn at32(b: [u8], at: u64) -> u32 { at16(b, at) | at16(b, at + 2) << 16 }
+
+/// Whether `b` is a sound as `chime_of` makes them, which the recorder can play. Anything else, it does not.
+pub fn plain_wav(b: [u8]) -> bool {
+    if b.len() < 46 { return false }
+    let channels = at16(b, 22)
+    word(b, 0, "RIFF") && word(b, 8, "WAVE") && word(b, 12, "fmt ") && at32(b, 16) == 16 && at16(b, 20) == 1 && (channels == 1 || channels == 2)
+        && at32(b, 24) > 0 && at16(b, 34) == 16 && word(b, 36, "data") && at32(b, 40).to_u64() <= b.len() - 44
+}
+
+/// Whether the four bytes at `at` spell `w`.
+priv fn word(b: [u8], at: u64, w: str) -> bool {
+    for i in 0..4u64 { if b[at + i] != w.byte(i) { return false } }
+    true
+}
+
+/// What a sound is called: the name of its file, `C:\a\Air horn.wav` to `Air horn`.
+pub fn chime_name(path: str) -> str {
+    let start: u64 = 0
+    let end = path.len()
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == '\\' || c == '/' { start = i + 1; end = path.len() }
+        if c == '.' { end = i }
+    }
+    if end <= start { return path[start..path.len()].clone() }
+    path[start..end].clone()
+}
+
+test "a sound starts at once, as Vial's own do, and keeps to two channels" {
+    // Three channels at 1 kHz: silence, then a sound in the third channel only, then in the first.
+    let pcm: Vec<u8> = []
+    for f in 0..200u64 {
+        for c in 0..3u64 {
+            let x: i32 = if f >= 50 && c == 0 { 1000 } else if f >= 20 && c == 2 { 30000 } else { 3 }
+            let u = (x & 0xffff).to_u32()
+            pcm.push((u & 0xff).to_u8())
+            pcm.push((u >> 8).to_u8())
+        }
+    }
+    let w = chime_of(pcm, 1000, 3)
+    assert plain_wav(w)
+    assert at16(w, 22) == 2 && at32(w, 24) == 1000 && at32(w, 28) == 4000 && at16(w, 32) == 4
+    // The third channel is not heard, so it starts at frame 50, less 5 thousandths of a second, after 25
+    // of silence.
+    assert at32(w, 40) == (25 + 155 + 25) * 4 && w.len() == 44 + (25 + 155 + 25) * 4
+    let samples = w[44..w.len()]
+    assert sample(samples, 0) == 0 && sample(samples, 49) == 0 && sample(samples, 50) == 3 && sample(samples, 60) == 1000
+    // It fades out over its last 40 thousandths of a second.
+    assert sample(samples, 2 * (25 + 100)) == 1000 && sample(samples, 2 * (25 + 154)) == 1000 / 40 && sample(samples, 2 * (25 + 155)) == 0
+}
+
+test "a long sound is cut short and fades out" {
+    let pcm: Vec<u8> = []
+    for _ in 0..(10 * CHIME_SECONDS * 32) { pcm.push(0x10); pcm.push(0x27) }
+    let w = chime_of(pcm, 32, 1)
+    let n = w.len()
+    assert plain_wav(w) && at32(w, 40).to_u64() == n - 44 && n - 44 == 2 * (32 / 40 + 32 * CHIME_SECONDS.to_u64())
+    assert sample(w[44..n], 0) == 10000 && sample(w[44..n], (n - 46) / 2) == 10000 / 2
+    assert chime_of([0, 0, 1, 0, 0xff, 0xff], 44100, 1).len() == 0 && chime_of(pcm, 0, 1).len() == 0
+}
+
+test "only plain sounds are played" {
+    let pcm: Vec<u8> = [0x10, 0x27, 0x10, 0x27]
+    let w = chime_of(pcm, 48000, 2)
+    assert plain_wav(w)
+    let bad = w.clone()
+    bad[34] = 24
+    assert !plain_wav(bad) && !plain_wav(w[0..44]) && !plain_wav(std.bytes.of_str("RIFF").view_of())
+}
+
+test "a sound is called by its file" {
+    assert chime_name("C:\\Users\\a\\Air horn.wav") == "Air horn" && chime_name("C:\\a.b\\pop") == "pop" && chime_name("x.y.mp3") == "x.y"
+}

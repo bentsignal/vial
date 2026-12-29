@@ -24,6 +24,10 @@ priv fn settings_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder
 
 pub fn settings_path() -> str needs { Os, std.Unsafe } { settings_of(is_dev()) }
 
+/// Where the sounds the user picked are kept, as Vial plays them: beside the settings. A dev build may
+/// play the released Vial's, which its settings came with, but it keeps its own here.
+pub fn sounds_folder() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\Sounds" }
+
 /// The settings. A dev build starts with those of the released Vial.
 pub fn load_settings() -> clip.Settings needs { Os, std.Unsafe, std.sys.Fs } {
     let dev = is_dev()

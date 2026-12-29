@@ -17,7 +17,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Recording never stutters: not while a clip is saved, not in a game that uses the whole computer. The
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
-- A press is answered with a sound at once, before anything is saved.
+- A press is answered with a sound at once, before anything is saved: Vial's own, or one the user picked in Settings,
+  which the window makes into a short WAV that starts at once (`clip/chime.blood`, `win/chime.blood`).
 - Vial's own sounds are not in clips (`Echo` in `win/audio.blood`).
 - Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
   `Listener` makes up for it. Try at 30 % volume too.
