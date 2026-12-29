@@ -74,6 +74,10 @@ pub enum Msg {
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
     AddKey
+    /// Asks for a length of its own for a hotkey, what is typed for it, and that it is done.
+    OtherLength { index: u64 }
+    Length { text: str }
+    LengthDone { keep: bool }
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
     PickFolder
@@ -136,6 +140,13 @@ pub struct Naming {
     pub given: str = "", pub plain: str = ""
 }
 
+/// A hotkey that is given a length of its own, and what is typed for it. The field stays until Enter
+/// or Escape, another choice for the hotkey, or another page: were it to close as soon as something
+/// else is pressed, what is under the pointer would move before the press is let go.
+/// `before` is the hotkey as it was, which it is again while what is typed is not a length, and
+/// after Escape.
+pub struct Length { pub index: u64, pub before: clip.Hotkey, pub text: str = "" }
+
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
@@ -194,6 +205,7 @@ pub struct State {
     /// The hotkey that waits for its keys, and since when the recorder has let go of them.
     pub choosing: Option<u64> = .None
     pub let_go: i64 = 0
+    pub length: Option<Length> = .None
     pub displays: u32 = 1
     /// The main display's size.
     pub screen_w: u32 = 1920
@@ -398,6 +410,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            s.length = .None
             // Going away from a name that is typed above the clip keeps it.
             if s.naming is .Some(n) { if n.here { s.name_now() } }
             s.naming = .None
@@ -448,7 +461,9 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Keep => s.doomed = []
         .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
         // The field takes them when it is drawn: `main` does it.
-        .Search | .Rename => {}
+        .Search | .Rename | .OtherLength(_) => {}
+        .Length(text) => s.type_length(text)
+        .LengthDone(keep) => { if !keep { s.type_length("") }; s.length = .None }
         .Name(change) => if std.mem.take(mut s.naming) is .Some(n) { let m = move n; let _ = m.field.apply_change(change.clone()); s.naming = .Some(move m); s.blink_at = s.now }
         .NameNow => s.name_now()
         .KeepName => s.naming = .None
@@ -486,13 +501,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Builds => { s.settings.builds = !s.settings.builds; if s.settings.builds { s.look_for_builds(d) } }
                 .Display(v) => s.settings.display = v
                 .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
+                    if s.length is .Some(l) { if l.index == index { s.length = .None } }
                     let h = s.settings.hotkeys[index]
                     h.record = seconds == RECORD
                     h.mark = seconds == MARK
                     if h.saves() { h.seconds = seconds }
                     s.settings.hotkeys[index] = h
                 }
-                .KeyGone(index) => s.drop_hotkey(index)
+                .KeyGone(index) => { s.drop_hotkey(index); s.length = .None }
             }
             s.save_settings()
         }
@@ -564,6 +580,30 @@ priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
         f(mut o)
         s.open = .Some(move o)
     }
+}
+
+/// Opens the field for a length of the hotkey's own.
+pub fn State.start_length(mut s: State, index: u64) {
+    if index < s.settings.hotkeys.len() { s.length = .Some(Length { index, before: s.settings.hotkeys[index] }) }
+}
+
+/// Takes what is typed for a hotkey's length, and gives it the hotkey once it is one Vial can save.
+priv fn State.type_length(mut s: State, text: str) needs { win.Os } {
+    let .Some(l) = std.mem.take(mut s.length) else { return }
+    let m = move l
+    m.text = text.clone()
+    let index = m.index
+    let h = m.before
+    s.length = .Some(move m)
+    s.blink_at = s.now
+    if index >= s.settings.hotkeys.len() { return }
+    if clip.length_of(text) is .Some(n) {
+        if n <= s.settings.seconds { h.record = false; h.mark = false; h.seconds = n }
+    }
+    if s.settings.hotkeys[index] == h { return }
+    s.settings.hotkeys[index] = h
+    // Not at each key: the recorder takes its hotkeys again each time.
+    s.settle_soon(.None)
 }
 
 priv fn State.drop_hotkey(mut s: State, index: u64) {
@@ -673,7 +713,7 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 priv const BLINK: i64 = clip.SECOND * 53 / 100
 
 /// Whether something is typed into a field.
-pub fn State.in_field(s: State) -> bool { s.focus == search_field() || s.focus == name_field() || s.focus == title_field() }
+pub fn State.in_field(s: State) -> bool { s.focus == search_field() || s.focus == name_field() || s.focus == title_field() || s.focus == length_field() }
 
 /// Takes note of what has the keyboard. A name typed above the clip is kept when it is left, as
 /// in Explorer.

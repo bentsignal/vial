@@ -2,20 +2,31 @@
 ///
 ///     VialDeck.exe -port 28196 -pluginUUID ID -registerEvent registerPlugin -info {...}
 ///
-/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, `...screenshot`, `...record` and `...mark`. A key
-/// shows nothing when all went well, as the sound has said so, and a warning when it did not. The record
-/// key is red for as long as a recording is made, whoever started it.
+/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, `...clip` for a length of the key's
+/// own, `...screenshot`, `...record` and `...mark`. A key shows nothing when all went well, as the sound
+/// has said so, and a warning when it did not. The record key is red for as long as a recording is made, whoever started it.
 namespace streamdeck
 
 /// A message from the Stream Deck; other fields are ignored.
 @derive(std.Json)
-struct Heard { event: str = "", action: str = "", context: str = "" }
+struct Heard { event: str = "", action: str = "", context: str = "", payload: About = About {} }
+/// What comes with it: the key's settings, which its page in the Stream Deck program keeps
+/// (`streamdeck/pi/clip.html`).
+@derive(std.Json) struct About { settings: Kept = Kept {} }
+@derive(std.Json) struct Kept { seconds: u32 = FIRST_LENGTH }
+
+/// What a key for any length saves until it is given another, and the longest it may be: as far
+/// back as Vial holds.
+priv const FIRST_LENGTH: u32 = 45
+priv const LONGEST: u32 = 600
 
 @derive(std.Json) struct Hello { event: str, uuid: str }
 @derive(std.Json) struct Show { event: str, context: str }
 @derive(std.Json) struct Turn { event: str = "setState", context: str, payload: Look }
 /// 1 while recording.
 @derive(std.Json) struct Look { state: u32 }
+@derive(std.Json) struct Name { event: str = "setTitle", context: str, payload: Title }
+@derive(std.Json) struct Title { title: str, target: u32 = 0 }
 
 /// A key press the recorder has not answered yet.
 struct Waiting {
@@ -28,7 +39,8 @@ struct Waiting {
 /// A record key that is on show, and whether it is red. Nothing until that is known.
 struct Key { context: str, red: Option<bool> = .None }
 
-struct Desk { waiting: std.sync.Mutex<Vec<Waiting>>, keys: std.sync.Mutex<Vec<Key>>, quit: std.sync.Mutex<bool>, wake: u64, socket: win.Socket }
+/// `titles`: what keys for any length are to show, by their contexts.
+struct Desk { waiting: std.sync.Mutex<Vec<Waiting>>, keys: std.sync.Mutex<Vec<Key>>, titles: std.sync.Mutex<Vec<(str, str)>>, quit: std.sync.Mutex<bool>, wake: u64, socket: win.Socket }
 
 priv const PREFIX: str = "com.bentsignal.vial."
 priv const NEVER: u64 = 0xffff_ffff_ffff_ffffu64
@@ -40,7 +52,7 @@ pub fn main() -> u8 {
         let port = std.num.parse_u64(value_of(args, "-port")) ?? 0
         let socket = try { win.Socket.open(port.to_u32())? } catch { win.Error { .. } => return 1 }
         let _ = socket.send(std.json.encode(Hello { event: value_of(args, "-registerEvent"), uuid: value_of(args, "-pluginUUID") }))
-        let d = Desk { waiting: std.sync.Mutex.new([]), keys: std.sync.Mutex.new([]), quit: std.sync.Mutex.new(false), wake: win.Api.create_event(0, 0, 0, 0), socket }
+        let d = Desk { waiting: std.sync.Mutex.new([]), keys: std.sync.Mutex.new([]), titles: std.sync.Mutex.new([]), quit: std.sync.Mutex.new(false), wake: win.Api.create_event(0, 0, 0, 0), socket }
         scope(max_concurrency = 1) {
             let answers = fork { answer(d) }
             listen(d)
@@ -48,9 +60,10 @@ pub fn main() -> u8 {
             let _ = win.Api.set_event(d.wake)
             answers.join_ok()
         }
-        let Desk { waiting, keys, quit, .. } = move d
+        let Desk { waiting, keys, titles, quit, .. } = move d
         let _ = waiting.into_inner()
         let _ = keys.into_inner()
+        let _ = titles.into_inner()
         let _ = quit.into_inner()
         socket.close()
         0
@@ -65,15 +78,16 @@ priv fn value_of(args: [str], name: str) -> str {
 
 priv enum Wanted { Clip { seconds: u32 }, Screenshot, Record, Mark, Unknown }
 
-/// What a key asks for.
-priv fn wanted(action: str) -> Wanted {
+/// What a key asks for. `seconds` is what a key for any length was given.
+priv fn wanted(action: str, seconds: u32) -> Wanted {
     if !action.starts_with(PREFIX) { return .Unknown }
     let name = action[PREFIX.len()..]
+    if name == "clip" { return if seconds > 0 && seconds <= LONGEST { .Clip(seconds) } else { .Unknown } }
     if name == "screenshot" { return .Screenshot }
     if name == "record" { return .Record }
     if name == "mark" { return .Mark }
     let seconds = if name.starts_with("clip") { std.num.parse_u64(name[4..]) ?? 0 } else { 0 }
-    if seconds > 0 && seconds <= 600 { .Clip(seconds.to_u32()) } else { .Unknown }
+    if seconds > 0 && seconds <= LONGEST.to_u64() { .Clip(seconds.to_u32()) } else { .Unknown }
 }
 
 /// Passes key presses on until the Stream Deck closes the connection.
@@ -81,7 +95,12 @@ priv fn listen(d: Desk) needs { win.Os, std.Unsafe } {
     let last: u64 = 0
     while d.socket.receive() is .Some(text) {
         let heard = try { std.json.decode<Heard>(text)? } catch { std.json.Bad { .. } => Heard {} }
-        let what = wanted(heard.action)
+        let what = wanted(heard.action, heard.payload.settings.seconds)
+        // A key for any length shows its length, and shows it anew when it is given another.
+        if heard.action == "${PREFIX}clip" && (heard.event == "willAppear" || heard.event == "didReceiveSettings") {
+            d.titles.with { mut all => all.push((heard.context.clone(), title_of(heard.payload.settings.seconds))) }
+            let _ = win.Api.set_event(d.wake)
+        }
         if what is .Record && (heard.event == "willAppear" || heard.event == "willDisappear") {
             d.keys.with { mut keys =>
                 keys = [k.clone() for k in keys if k.context != heard.context]
@@ -122,7 +141,17 @@ priv fn answer(d: Desk) needs { win.Os, std.Unsafe } {
         if d.quit.with({ mut q => q }) { return }
         settle(d)
         colour(d)
+        let titles = d.titles.with { mut all => std.mem.take(mut all) }
+        for t in titles { let _ = d.socket.send(std.json.encode(Name { context: t.0.clone(), payload: Title { title: t.1.clone() } })) }
     }
+}
+
+/// What a key for any length says on it: `45s`, `2m`, `1:30`, as the other keys do.
+priv fn title_of(seconds: u32) -> str {
+    if seconds == 0 || seconds > LONGEST { return "?" }
+    if seconds < 60 { return "${seconds}s" }
+    if seconds % 60 == 0 { return "${seconds / 60}m" }
+    "${seconds / 60}:${if seconds % 60 < 10 { "0" } else { "" }}${seconds % 60}"
 }
 
 /// Makes the record keys red, or not.
@@ -179,11 +208,23 @@ priv fn settle(d: Desk) needs { win.Os, std.Unsafe } {
 priv fn show(d: Desk, event: str, context: str) needs { win.Os } { let _ = d.socket.send(std.json.encode(Show { event: event.clone(), context: context.clone() })) }
 
 test "keys say what they want" {
-    assert wanted("com.bentsignal.vial.clip120") is .Clip(120)
-    assert wanted("com.bentsignal.vial.screenshot") is .Screenshot
-    assert wanted("com.bentsignal.vial.record") is .Record
-    assert wanted("com.bentsignal.vial.mark") is .Mark
-    assert wanted("com.bentsignal.vial.other") is .Unknown
+    assert wanted("com.bentsignal.vial.clip120", 45) is .Clip(120)
+    assert wanted("com.bentsignal.vial.clip", 75) is .Clip(75)
+    assert wanted("com.bentsignal.vial.clip", 0) is .Unknown && wanted("com.bentsignal.vial.clip", 601) is .Unknown
+    assert wanted("com.bentsignal.vial.screenshot", 45) is .Screenshot
+    assert wanted("com.bentsignal.vial.record", 45) is .Record
+    assert wanted("com.bentsignal.vial.mark", 45) is .Mark
+    assert wanted("com.bentsignal.vial.other", 45) is .Unknown
+}
+
+test "a key for any length is told its length, or keeps the first" {
+    let heard = std.json.decode<Heard>("{\"event\":\"keyDown\",\"action\":\"com.bentsignal.vial.clip\",\"context\":\"k\",\"payload\":{\"settings\":{\"seconds\":90},\"coordinates\":{\"column\":1,\"row\":0},\"isInMultiAction\":false}}") ?? Heard {}
+    assert heard.event == "keyDown" && heard.payload.settings.seconds == 90
+    let fresh = std.json.decode<Heard>("{\"event\":\"willAppear\",\"action\":\"com.bentsignal.vial.clip\",\"context\":\"k\",\"payload\":{\"settings\":{}}}") ?? Heard {}
+    assert fresh.event == "willAppear" && fresh.payload.settings.seconds == FIRST_LENGTH
+    let other = std.json.decode<Heard>("{\"event\":\"deviceDidConnect\",\"device\":\"x\",\"deviceInfo\":{\"size\":{\"columns\":5}}}") ?? Heard {}
+    assert other.event == "deviceDidConnect"
+    assert title_of(45) == "45s" && title_of(120) == "2m" && title_of(90) == "1:30" && title_of(65) == "1:05" && title_of(0) == "?"
 }
 
 test "the command line is read by name" {

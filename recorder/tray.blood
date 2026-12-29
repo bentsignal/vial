@@ -86,7 +86,7 @@ pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { w
     let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Vial").view_of())
     let _ = win.Api.append_menu(menu, 0, 2, win.wide("Open clips folder").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
-    for seconds in [10u32, 30, 60, 120] {
+    for seconds in lengths(s) {
         if seconds <= s.seconds { let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}${shortcut(s, seconds)}").view_of()) }
     }
     let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot${shortcut(s, 0)}").view_of())
@@ -115,6 +115,19 @@ pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { w
         n if n > 100 => .Clip((n - 100).to_u32())
         _ => .Nothing
     }
+}
+
+/// The lengths the menu offers: the usual ones, and those of the hotkeys, shortest first.
+priv fn lengths(s: clip.Settings) -> Vec<u32> {
+    let out: Vec<u32> = [10, 30, 60, 120]
+    for h in s.hotkeys {
+        if !h.saves() || h.seconds == 0 || out.any({ n => n == h.seconds }) { continue }
+        let longer = [n for n in out if n > h.seconds]
+        out = [n for n in out if n < h.seconds]
+        out.push(h.seconds)
+        for n in longer { out.push(n) }
+    }
+    out
 }
 
 /// The hotkey that does the same, for the right of the menu.
