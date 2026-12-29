@@ -7,7 +7,7 @@ namespace library
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
+    Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -74,10 +74,11 @@ pub enum Msg {
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
     AddKey
-    /// Asks for a length of its own for a hotkey, what is typed for it, and that it is done.
+    /// Gives a hotkey a length of its own: shows its minutes and seconds, opens or closes one of them
+    /// (`MINUTES` or `SECONDS`), and picks from it.
     OtherLength { index: u64 }
-    Length { text: str }
-    LengthDone { keep: bool }
+    LengthMenu { index: u64, which: u8 }
+    LengthPick { index: u64, which: u8, value: u32 }
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
     PickFolder
@@ -140,12 +141,11 @@ pub struct Naming {
     pub given: str = "", pub plain: str = ""
 }
 
-/// A hotkey that is given a length of its own, and what is typed for it. The field stays until Enter
-/// or Escape, another choice for the hotkey, or another page: were it to close as soon as something
-/// else is pressed, what is under the pointer would move before the press is let go.
-/// `before` is the hotkey as it was, which it is again while what is typed is not a length, and
-/// after Escape.
-pub struct Length { pub index: u64, pub before: clip.Hotkey, pub text: str = "" }
+/// A hotkey whose minutes and seconds are shown, though its length may be one of the usual, and which
+/// of them is open: `MINUTES`, `SECONDS` or 0.
+@derive(Copy, Eq) pub struct Length { pub index: u64, pub open: u8 = 0 }
+pub const MINUTES: u8 = 1
+pub const SECONDS: u8 = 2
 
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
@@ -159,6 +159,8 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
     pub minute: Option<u64> = .None
     /// How long the recording is that is being made.
     pub taping: Option<u64> = .None
+    /// The longest clip the Stream Deck's keys ask for, in seconds.
+    pub deck: u32 = 0
 }
 
 pub struct State {
@@ -403,6 +405,8 @@ priv fn State.moved(mut s: State, old: str, new: str) {
 pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
+    // A list of minutes or seconds closes when anything else is pressed.
+    if !(msg is .LengthMenu { .. }) { if s.length is .Some(l) { s.length = .Some(Length { index: l.index }) } }
     s.tip = .Nothing
     s.tip_pressed = true
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
@@ -461,9 +465,13 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Keep => s.doomed = []
         .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
         // The field takes them when it is drawn: `main` does it.
-        .Search | .Rename | .OtherLength(_) => {}
-        .Length(text) => s.type_length(text)
-        .LengthDone(keep) => { if !keep { s.type_length("") }; s.length = .None }
+        .Search | .Rename => {}
+        .OtherLength(index) => if index < s.settings.hotkeys.len() { s.length = .Some(Length { index }) }
+        .LengthMenu { index, which } => {
+            let open = if s.length is .Some(l) { l.index == index && l.open == which } else { false }
+            s.length = .Some(Length { index, open: if open { 0 } else { which } })
+        }
+        .LengthPick { index, which, value } => s.pick_length(index, which, value)
         .Name(change) => if std.mem.take(mut s.naming) is .Some(n) { let m = move n; let _ = m.field.apply_change(change.clone()); s.naming = .Some(move m); s.blink_at = s.now }
         .NameNow => s.name_now()
         .KeepName => s.naming = .None
@@ -486,7 +494,6 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => { s.settings.open_after = !s.settings.open_after; s.settings.open_after_asked = true }
                 .Notify => { s.settings.notify = !s.settings.notify; s.settings.notify_asked = true }
-                .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
                 .Mbps(v) => s.settings.mbps = v
@@ -582,29 +589,23 @@ priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
     }
 }
 
-/// Opens the field for a length of the hotkey's own.
-pub fn State.start_length(mut s: State, index: u64) {
-    if index < s.settings.hotkeys.len() { s.length = .Some(Length { index, before: s.settings.hotkeys[index] }) }
+/// Sets the minutes or the seconds of the hotkey whose length is shown. A clip is at least
+/// `SHORTEST` and at most `clip.LONGEST_CLIP`.
+priv fn State.pick_length(mut s: State, index: u64, which: u8, value: u32) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if index >= s.settings.hotkeys.len() { return }
+    s.length = .Some(Length { index })
+    let h = s.settings.hotkeys[index]
+    let now = if h.saves() && h.seconds > 0 { h.seconds } else { 30 }
+    let (minutes, seconds) = if which == MINUTES { (value, now % 60) } else { (now / 60, value) }
+    h.record = false
+    h.mark = false
+    h.seconds = std.num.clamp(minutes * 60 + seconds, SHORTEST, clip.LONGEST_CLIP)
+    s.settings.hotkeys[index] = h
+    s.save_settings()
 }
 
-/// Takes what is typed for a hotkey's length, and gives it the hotkey once it is one Vial can save.
-priv fn State.type_length(mut s: State, text: str) needs { win.Os } {
-    let .Some(l) = std.mem.take(mut s.length) else { return }
-    let m = move l
-    m.text = text.clone()
-    let index = m.index
-    let h = m.before
-    s.length = .Some(move m)
-    s.blink_at = s.now
-    if index >= s.settings.hotkeys.len() { return }
-    if clip.length_of(text) is .Some(n) {
-        if n <= s.settings.seconds { h.record = false; h.mark = false; h.seconds = n }
-    }
-    if s.settings.hotkeys[index] == h { return }
-    s.settings.hotkeys[index] = h
-    // Not at each key: the recorder takes its hotkeys again each time.
-    s.settle_soon(.None)
-}
+/// The shortest clip a hotkey saves.
+pub const SHORTEST: u32 = 5
 
 priv fn State.drop_hotkey(mut s: State, index: u64) {
     let left: Vec<clip.Hotkey> = []
@@ -713,7 +714,7 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 priv const BLINK: i64 = clip.SECOND * 53 / 100
 
 /// Whether something is typed into a field.
-pub fn State.in_field(s: State) -> bool { s.focus == search_field() || s.focus == name_field() || s.focus == title_field() || s.focus == length_field() }
+pub fn State.in_field(s: State) -> bool { s.focus == search_field() || s.focus == name_field() || s.focus == title_field() }
 
 /// Takes note of what has the keyboard. A name typed above the clip is kept when it is left, as
 /// in Explorer.
@@ -812,6 +813,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
         r.taken = p.get(.Taken)
+        r.deck = p.get(.Deck).to_u32()
         // It changes all the time, and only the settings show it.
         let held = p.get(.Seconds)
         if s.page == .Settings && held >= 10 { r.minute = .Some(p.get(.Bytes) * 60 / held / 1_000_000) }

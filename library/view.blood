@@ -40,7 +40,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
 pub fn search_field() -> ui.Id { ui.key("window").child("root").child("header").child("search").child("find") }
 pub fn name_field() -> ui.Id { ui.key("window").child("question").child("place").child("panel").child("name").child("field") }
 pub fn title_field() -> ui.Id { ui.key("window").child("root").child("header").child("name").child("title").child("field") }
-pub fn length_field() -> ui.Id { ui.key("window").child("root").child("settings").child("keys").child("box").child("length").child("field") }
 
 /// The ink of a field's caret: it blinks while the field has the keyboard.
 priv fn caret_ink(s: State) -> ui.Color { if s.caret { look().text } else { ui.Color.clear() } }
@@ -603,11 +602,6 @@ pub fn counted(n: u64, what: str) -> str { if n == 1 { "1 ${what}" } else { "${n
 /// `30 seconds`, `2 minutes`
 priv fn spelled(seconds: u32) -> str { if seconds % 60 == 0 { counted(seconds.to_u64() / 60, "minute") } else { counted(seconds.to_u64(), "second") } }
 
-/// `30 seconds`, `2 minutes`, `1 minute 30 seconds`
-priv fn spelled_out(seconds: u32) -> str {
-    if seconds < 60 || seconds % 60 == 0 { spelled(seconds) } else { "${counted(seconds.to_u64() / 60, "minute")} ${counted(seconds.to_u64() % 60, "second")}" }
-}
-
 /// `30 s`, `2 min`, `1:30`
 pub fn short(seconds: u32) -> str {
     if seconds % 60 == 0 { "${seconds / 60} min" } else if seconds < 60 { "${seconds} s" } else { "${seconds / 60}:${if seconds % 60 < 10 { "0" } else { "" }}${seconds % 60}" }
@@ -620,14 +614,11 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
     let choosing = s.choosing == .Some(k)
     let labels: Vec<str> = ["Record", "Marker", "Screenshot"]
     let values: Vec<u32> = [RECORD, MARK, 0]
-    for n in [10u32, 30, 60, 120] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
-    // Longer than Vial holds: it saves all there is.
-    let does = if h.record { RECORD } else if h.mark { MARK } else { std.num.min(h.seconds, s.settings.seconds) }
-    // The last choice is any other length, and shows it once there is one.
-    let other = !values.any({ n => n == does })
-    let typing = if s.length is .Some(l) { l.index == k } else { false }
-    labels.push(if other { short(does) } else { "Other" })
-    let pick = if other || typing { values.len() } else { place_of(values, does) }
+    for n in USUAL { labels.push(short(n)); values.push(n) }
+    // The last choice is any other length, which is shown under it.
+    labels.push("Other")
+    let does = if h.record { RECORD } else if h.mark { MARK } else { h.seconds }
+    let pick = if own_length(s, k) { values.len() } else { place_of(values, does) }
     let taken = !choosing && s.recorder.taken >> k & 1 == 1
     v.row_ix(k, ui.Box { align: .Center, h: .Fixed(if taken { 66.0 } else { 48.0 }), gap: 10.0, pad: ROW }) { mut v =>
         // Beside the keys there is no room for more than the choices.
@@ -641,24 +632,32 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
     }
 }
 
-/// Under a hotkey, its own length as it is typed: seconds, or minutes with them.
-priv fn length_row(s: State, l: Length, mut v: ui.View<Msg>) {
+/// The lengths a hotkey offers as they are.
+priv const USUAL: [u32; 4] = [10, 30, 60, 120]
+
+/// Whether a hotkey shows its minutes and seconds: it saves a length of its own, or was just given one.
+priv fn own_length(s: State, k: u64) -> bool {
+    if s.length is .Some(l) { if l.index == k { return true } }
+    let h = s.settings.hotkeys[k]
+    h.saves() && h.seconds > 0 && !USUAL.any({ n => n == h.seconds })
+}
+
+/// Under a hotkey, its own length in minutes and seconds.
+priv fn length_row(s: State, k: u64, mut v: ui.View<Msg>) {
     let t = look()
-    let held = s.settings.seconds
-    let typed = clip.length_of(l.text)
-    let (note, ink) = if l.text.trim().len() == 0 { ("Seconds, or minutes as 1:30 or 2m, up to ${spelled(held)}", t.subtle) }
-        else if typed is .Some(n) { if n <= held { ("Saves the last ${spelled_out(n)}", t.muted) } else { ("Vial holds ${spelled(held)}. Change that under Recording.", warning()) } }
-        else { ("Type seconds, or minutes as 1:30 or 2m", warning()) }
-    v.row("length", ui.Box { align: .Center, h: .Fixed(44.0), gap: 12.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 6.0 } }) { mut v =>
+    let h = s.settings.hotkeys[k]
+    let now = if h.saves() && h.seconds > 0 { h.seconds } else { 30 }
+    let open = if s.length is .Some(l) { if l.index == k { l.open } else { 0 } } else { 0 }
+    let minutes: Vec<str> = []
+    for m in 0..clip.LONGEST_CLIP / 60 + 1 { minutes.push("${m} min") }
+    let seconds: Vec<str> = []
+    for n in 0u32..12 { seconds.push("${n * 5} s") }
+    let at = if now % 5 == 0 { Option<u64>.Some((now % 60 / 5).to_u64()) } else { Option<u64>.None }
+    v.row("length ${k}", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 6.0 } }) { mut v =>
         v.text("title", "Length", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
-        let style = v.style(ui.Style {
-            font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(if l.text.len() > 0 { t.text } else { t.subtle }), caret_ink: .Some(caret_ink(s))
-            pad: ui.Insets.xy(10.0, 6.0), ..groove(8.0)
-        })
-        v.field("field", "45 or 1:30", l.text, ui.FieldSpec { w: .Fixed(110.0), h: .Fixed(30.0), style }, { move text => .Length(text) })
-        v.on_key(.Escape, ui.Mods {}, .LengthDone(false))
-        v.on_key(.Enter, ui.Mods {}, .LengthDone(true))
-        v.text("note", note, v.style(text_style(12.5, ui.FACE_REGULAR, ink)))
+        v.space()
+        dropdown(mut v, "minutes", minutes.view_of(), .Some((now / 60).to_u64()), open == MINUTES, 86.0, .LengthMenu { index: k, which: MINUTES }, { i => .LengthPick { index: k, which: MINUTES, value: i.to_u32() } })
+        dropdown(mut v, "seconds", seconds.view_of(), at, open == SECONDS, 78.0, .LengthMenu { index: k, which: SECONDS }, { i => .LengthPick { index: k, which: SECONDS, value: i.to_u32() * 5 } })
     }
 }
 
@@ -705,8 +704,11 @@ priv fn size_row(s: State, mut v: ui.View<Msg>) {
     v.row("size", ui.Box { align: .Center, h: .Fixed(44.0), gap: 18.0, pad: ROW }) { mut v =>
         v.text("title", "Size of a clip", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        for n in [30u32, 60, 120, 300, 600] {
-            if n > s.settings.seconds { continue }
+        // Up to the longest a hotkey or the Stream Deck saves, which is as far back as Vial holds.
+        let held = s.settings.held(s.recorder.deck)
+        let lengths = [n for n in [30u32, 60, 120, 300] if n < held]
+        lengths.push(held)
+        for n in lengths {
             v.row(short(n), ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.text("length", short(n), v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
                 v.text("size", size_name(s.settings.megabytes(n, s.screen_w, s.screen_h) * 1_000_000), v.style(text_style(12.5, ui.FACE_MEDIUM, t.text)))
@@ -798,14 +800,13 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
             for k in 0..c.hotkeys.len() {
                 hotkey_row(s, k, mut v)
-                if s.length is .Some(l) { if l.index == k { length_row(s, l, mut v) } }
+                if own_length(s, k) { length_row(s, k, mut v) }
             }
             // The recorder asks Windows for at most 16.
             if c.hotkeys.len() < 16 { v.row("add", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v => button(mut v, "add", "Add a hotkey", .Glass, .AddKey) } }
         }
         section(mut v, "recording", "Recording", format_note(c)) { mut v =>
             quality(s, mut v)
-            choices(mut v, "seconds", "How far back a clip can go", ["30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [30, 60, 120, 180, 300, 600], c.seconds, { n => .Seconds(n) })
             if s.displays > 1 {
                 let n = std.num.min(s.displays, 4).to_u64() + 1
                 choices(mut v, "display", "Desktop to record", ["Follow me", "1", "2", "3", "4"][0..n], [0u32, 1, 2, 3, 4][0..n], c.display, { n => .Display(n) })

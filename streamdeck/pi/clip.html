@@ -7,82 +7,57 @@
 <style>
   html, body { margin: 0; background: #2d2d2d; color: #d8d8d8; font: 9pt "Segoe UI", sans-serif; }
   body { padding: 10px 14px 10px 0; }
-  .item { display: flex; align-items: center; min-height: 30px; }
-  label { flex: 0 0 94px; text-align: right; padding-right: 12px; color: #969696; }
-  input { flex: 1; min-width: 0; height: 24px; box-sizing: border-box; padding: 0 6px; border: 0; border-radius: 3px;
-          background: #3d3d3d; color: #d8d8d8; font: inherit; outline: none; }
-  input:focus { background: #464646; }
-  input.bad { box-shadow: inset 0 0 0 1px #c25a52; }
-  .note { margin: 4px 0 0 106px; color: #969696; line-height: 1.4; }
-  .note.bad { color: #e08a82; }
+  .item { display: flex; align-items: center; gap: 6px; min-height: 30px; }
+  label { flex: 0 0 94px; text-align: right; padding-right: 6px; color: #969696; }
+  select { flex: 1; min-width: 0; height: 24px; padding: 0 4px; border: 0; border-radius: 3px;
+           background: #3d3d3d; color: #d8d8d8; font: inherit; outline: none; }
+  select:focus { background: #464646; }
 </style>
 </head>
 <body>
 <div class="item">
-  <label for="length">Length</label>
-  <input id="length" type="text" spellcheck="false" autocomplete="off" placeholder="45 or 1:30">
+  <label for="minutes">Length</label>
+  <select id="minutes" aria-label="Minutes"></select>
+  <select id="seconds" aria-label="Seconds"></select>
 </div>
-<div class="note" id="note"></div>
 <script>
-// The longest Vial can hold. A key asks for no more; a clip is as long as Vial has.
-const LONGEST = 600;
-const FIRST = 45;
+// As in Vial's settings: minutes and seconds, from 5 seconds to 10 minutes.
+const SHORTEST = 5, LONGEST = 600, FIRST = 45;
 
-// As in the window: `45`, `45s`, `1:30`, `2m`, `1m 30s`. Seconds when nothing says otherwise.
-function lengthOf(typed) {
-  const t = typed.trim().toLowerCase();
-  if (!t) return null;
-  let m = /^(\d+)\s*:\s*(\d\d)$/.exec(t);
-  if (m) return within(+m[1] * 60 + +m[2], +m[2] < 60);
-  m = /^(?:(\d{1,6})\s*(?:m|min|mins|minute|minutes))?\s*(?:(\d{1,6})\s*(?:s|sec|secs|second|seconds)?)?$/.exec(t);
-  if (!m || (m[1] === undefined && m[2] === undefined)) return null;
-  return within((+(m[1] || 0)) * 60 + +(m[2] || 0), true);
-}
-function within(n, ok) { return ok && n > 0 && n <= LONGEST ? n : null; }
-
-function spelled(n) {
-  const unit = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
-  if (n < 60) return unit(n, "second");
-  if (n % 60 === 0) return unit(n / 60, "minute");
-  return `${unit(Math.floor(n / 60), "minute")} ${unit(n % 60, "second")}`;
-}
-
-function shown(n) {
-  if (n < 60) return String(n);
-  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
-}
-
-const field = document.getElementById("length");
-const note = document.getElementById("note");
+const minutes = document.getElementById("minutes");
+const seconds = document.getElementById("seconds");
+for (let m = 0; m <= LONGEST / 60; m++) minutes.add(new Option(`${m} min`, m));
+for (let s = 0; s < 60; s += 5) seconds.add(new Option(`${s} s`, s));
 let socket = null, context = null;
 
-function say(n, typed) {
-  const bad = typed.trim() !== "" && n === null;
-  field.classList.toggle("bad", bad);
-  note.classList.toggle("bad", bad);
-  note.textContent = bad ? "Type seconds, or minutes as 1:30 or 2m, up to 10 minutes."
-    : n === null ? "Seconds, or minutes as 1:30 or 2m, up to 10 minutes."
-    : `Saves the last ${spelled(n)}. Vial saves what it holds, which is set in its Settings.`;
+function show(n) {
+  minutes.value = Math.floor(n / 60);
+  // A length from elsewhere that is not on the list shows nothing until it is chosen.
+  seconds.value = n % 5 === 0 ? n % 60 : "";
 }
 
-field.addEventListener("input", () => {
-  const n = lengthOf(field.value);
-  say(n, field.value);
-  if (n !== null && socket && socket.readyState === 1) {
-    socket.send(JSON.stringify({ event: "setSettings", context, payload: { seconds: n } }));
-  }
-});
+function chosen() {
+  const n = +minutes.value * 60 + (+seconds.value || 0);
+  return Math.min(Math.max(n, SHORTEST), LONGEST);
+}
+
+for (const box of [minutes, seconds]) {
+  box.addEventListener("change", () => {
+    const n = chosen();
+    show(n);
+    if (socket && socket.readyState === 1) socket.send(JSON.stringify({ event: "setSettings", context, payload: { seconds: n } }));
+  });
+}
 
 // The Stream Deck program calls this when the page opens.
 function connectElgatoStreamDeckSocket(port, uuid, registerEvent, info, actionInfo) {
   context = uuid;
-  let seconds = FIRST;
+  let n = FIRST;
   try {
     const s = JSON.parse(actionInfo).payload.settings;
-    if (s && Number.isInteger(s.seconds) && s.seconds > 0 && s.seconds <= LONGEST) seconds = s.seconds;
+    if (s && Number.isInteger(s.seconds) && s.seconds > 0 && s.seconds <= LONGEST) n = s.seconds;
   } catch (e) {}
-  field.value = shown(seconds);
-  say(seconds, field.value);
+  show(n);
   socket = new WebSocket("ws://127.0.0.1:" + port);
   socket.onopen = () => socket.send(JSON.stringify({ event: registerEvent, uuid }));
 }

@@ -81,7 +81,6 @@ priv fn window(d: Desk, update: bool, raise: bool, open: str) -> u8 needs { win.
         let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => seen = draw(s, mut v) }, { mut s, move msg, mut cmds =>
             // Here, so that the field is there when the window is drawn for the focus.
             if msg is .Search { cmds.focus(search_field()) }
-            if msg is .OtherLength(k) { s.start_length(k); cmds.focus(length_field()) }
             if msg is .Rename { let here = s.open.is_some(); s.start_naming(here); cmds.focus(if here { title_field() } else { name_field() }) }
             s.messages.push(msg)
         })
