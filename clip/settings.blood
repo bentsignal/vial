@@ -16,7 +16,7 @@ pub struct Settings {
     /// Versions before AV1 read only `hevc`, so with this they record H.264.
     pub av1: bool = false
     pub sound: bool = true
-    pub microphone: bool = false
+    pub microphone: bool = true
     /// Which microphone, as Windows identifies it; empty is Windows' default.
     pub microphone_id: str = ""
     /// 0 follows the active window; otherwise a display, counting from 1.
@@ -184,6 +184,7 @@ test "settings keep defaults for missing fields and refuse silly ones" {
     let s = Settings.read("{\"seconds\":60,\"fps\":1000}")
     assert s.seconds == 60 && s.fps == 120 && s.mbps == 15 && s.clip_sound && s.screenshot_sound
     assert Settings.read("not json") == Settings {}
+    assert s.microphone && !Settings.read("{\"microphone\":false}").microphone
     assert Settings.read(std.json.encode(s)) == s
 }
 
