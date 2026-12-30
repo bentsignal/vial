@@ -7,7 +7,7 @@ namespace library
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
+    Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -74,6 +74,11 @@ pub enum Msg {
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
     AddKey
+    /// Gives a hotkey a length of its own: shows its minutes and seconds, opens or closes one of them
+    /// (`MINUTES` or `SECONDS`), and picks from it.
+    OtherLength { index: u64 }
+    LengthMenu { index: u64, which: u8 }
+    LengthPick { index: u64, which: u8, value: u32 }
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
     PickFolder
@@ -140,6 +145,12 @@ pub struct Naming {
     pub given: str = "", pub plain: str = ""
 }
 
+/// A hotkey whose minutes and seconds are shown, though its length may be one of the usual, and which
+/// of them is open: `MINUTES`, `SECONDS` or 0.
+@derive(Copy, Eq) pub struct Length { pub index: u64, pub open: u8 = 0 }
+pub const MINUTES: u8 = 1
+pub const SECONDS: u8 = 2
+
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
@@ -152,6 +163,8 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
     pub minute: Option<u64> = .None
     /// How long the recording is that is being made.
     pub taping: Option<u64> = .None
+    /// The longest clip the Stream Deck's keys ask for, in seconds.
+    pub deck: u32 = 0
 }
 
 pub struct State {
@@ -198,6 +211,7 @@ pub struct State {
     /// The hotkey that waits for its keys, and since when the recorder has let go of them.
     pub choosing: Option<u64> = .None
     pub let_go: i64 = 0
+    pub length: Option<Length> = .None
     pub displays: u32 = 1
     /// The main display's size.
     pub screen_w: u32 = 1920
@@ -395,13 +409,17 @@ priv fn State.moved(mut s: State, old: str, new: str) {
 pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
+    // A list of minutes or seconds closes when anything else is pressed.
+    if !(msg is .LengthMenu { .. }) { if s.length is .Some(l) { s.length = .Some(Length { index: l.index }) } }
     s.tip = .Nothing
     s.tip_pressed = true
-    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
+    // What the hotkey does can be chosen before its keys, while they are waited for.
+    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) && hotkey_of(msg) != s.choosing { s.stop_choosing() }
     match msg {
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            s.length = .None
             // Going away from a name that is typed above the clip keeps it.
             if s.naming is .Some(n) { if n.here { s.name_now() } }
             s.naming = .None
@@ -453,6 +471,12 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
         // The field takes them when it is drawn: `main` does it.
         .Search | .Rename => {}
+        .OtherLength(index) => if index < s.settings.hotkeys.len() { s.length = .Some(Length { index }) }
+        .LengthMenu { index, which } => {
+            let open = if s.length is .Some(l) { l.index == index && l.open == which } else { false }
+            s.length = .Some(Length { index, open: if open { 0 } else { which } })
+        }
+        .LengthPick { index, which, value } => s.pick_length(index, which, value)
         .Name(change) => if std.mem.take(mut s.naming) is .Some(n) { let m = move n; let _ = m.field.apply_change(change.clone()); s.naming = .Some(move m); s.blink_at = s.now }
         .NameNow => s.name_now()
         .KeepName => s.naming = .None
@@ -475,7 +499,6 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => { s.settings.open_after = !s.settings.open_after; s.settings.open_after_asked = true }
                 .Notify => { s.settings.notify = !s.settings.notify; s.settings.notify_asked = true }
-                .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
                 .Mbps(v) => s.settings.mbps = v
@@ -490,26 +513,27 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Builds => { s.settings.builds = !s.settings.builds; if s.settings.builds { s.look_for_builds(d) } }
                 .Display(v) => s.settings.display = v
                 .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
+                    if s.length is .Some(l) { if l.index == index { s.length = .None } }
                     let h = s.settings.hotkeys[index]
                     h.record = seconds == RECORD
                     h.mark = seconds == MARK
                     if h.saves() { h.seconds = seconds }
                     s.settings.hotkeys[index] = h
                 }
-                .KeyGone(index) => s.drop_hotkey(index)
+                .KeyGone(index) => { s.drop_hotkey(index); s.length = .None }
             }
             s.save_settings()
         }
-        .ChooseKey(index) => {
-            let same = s.choosing == .Some(index)
-            s.stop_choosing()
-            if !same { s.start_choosing(index) }
-        }
+        // Pressed again while it waits, it goes on waiting: Escape or a click elsewhere stops it.
+        .ChooseKey(index) => if s.choosing != .Some(index) { s.stop_choosing(); s.start_choosing(index) }
         .AddKey => {
+            // One that has no keys yet is given them first.
+            for i in 0..s.settings.hotkeys.len() { if s.settings.hotkeys[i].key == 0 { s.stop_choosing(); s.start_choosing(i); return } }
             // Another length than the ones there are.
             let seconds: u32 = 30
             for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n && h.saves() }) { seconds = n; break } }
             s.settings.hotkeys.push(clip.Hotkey { seconds })
+            s.save_settings()
             s.start_choosing(s.settings.hotkeys.len() - 1)
         }
         .PickMicrophone(index) => {
@@ -576,6 +600,24 @@ priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
     }
 }
 
+/// Sets the minutes or the seconds of the hotkey whose length is shown. A clip is at least
+/// `SHORTEST` and at most `clip.LONGEST_CLIP`.
+priv fn State.pick_length(mut s: State, index: u64, which: u8, value: u32) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if index >= s.settings.hotkeys.len() { return }
+    s.length = .Some(Length { index })
+    let h = s.settings.hotkeys[index]
+    let now = if h.saves() && h.seconds > 0 { h.seconds } else { 30 }
+    let (minutes, seconds) = if which == MINUTES { (value, now % 60) } else { (now / 60, value) }
+    h.record = false
+    h.mark = false
+    h.seconds = std.num.clamp(minutes * 60 + seconds, SHORTEST, clip.LONGEST_CLIP)
+    s.settings.hotkeys[index] = h
+    s.save_settings()
+}
+
+/// The shortest clip a hotkey saves.
+pub const SHORTEST: u32 = 5
+
 priv fn State.drop_hotkey(mut s: State, index: u64) {
     let left: Vec<clip.Hotkey> = []
     for i in 0..s.settings.hotkeys.len() { if i != index { left.push(s.settings.hotkeys[i]) } }
@@ -588,13 +630,24 @@ priv fn State.start_choosing(mut s: State, index: u64) needs { win.Os } {
     choose_key(s.window, true)
 }
 
-/// Stops waiting for keys. A hotkey that never got any goes.
+/// The hotkey a message changes what it does.
+priv fn hotkey_of(msg: Msg) -> Option<u64> {
+    match msg {
+        .Set(change) => if change is .KeyDoes { index, .. } { .Some(index) } else { .None }
+        .OtherLength(index) => .Some(index)
+        .LengthMenu { index, .. } => .Some(index)
+        .LengthPick { index, .. } => .Some(index)
+        _ => .None
+    }
+}
+
+/// Stops waiting for keys. A hotkey that has none yet stays, to be given them later or removed:
+/// nothing that was chosen for it is lost.
 priv fn State.stop_choosing(mut s: State) needs { win.Os } {
-    let .Some(index) = s.choosing else { return }
+    if s.choosing.is_none() { return }
     s.choosing = .None
     s.dirty = true
     choose_key(s.window, false)
-    if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 { s.drop_hotkey(index) }
     let _ = win.ask(win.ASK_KEYS, 0, 0)
 }
 
@@ -798,6 +851,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
         r.taken = p.get(.Taken)
+        r.deck = p.get(.Deck).to_u32()
         // It changes all the time, and only the settings show it.
         let held = p.get(.Seconds)
         if s.page == .Settings && held >= 10 { r.minute = .Some(p.get(.Bytes) * 60 / held / 1_000_000) }

@@ -86,6 +86,27 @@
       ]
     },
     {
+      "UUID": "com.bentsignal.vial.clip",
+      "Name": "Clip any length",
+      "Icon": "images/clip",
+      "Tooltip": "Saves as much of your game or desktop as you choose, up to 10 minutes",
+      "PropertyInspectorPath": "pi/clip.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "images/clipany",
+          "ShowTitle": true,
+          "TitleAlignment": "bottom",
+          "FontSize": "20",
+          "FontStyle": "Bold",
+          "TitleColor": "#ffffff"
+        }
+      ]
+    },
+    {
       "UUID": "com.bentsignal.vial.record",
       "Name": "Record",
       "Icon": "images/dot",

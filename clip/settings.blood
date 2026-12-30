@@ -3,7 +3,7 @@ namespace clip
 
 @derive(std.Json, Eq)
 pub struct Settings {
-    /// How much history to hold: the longest clip.
+    /// Only older versions read this: how far back they hold. Now that follows the hotkeys (`held`).
     pub seconds: u32 = 120
     /// Low, Medium and High are 0 to 2; 3 is `Custom`, made of the three below.
     pub quality: u32 = 2
@@ -246,6 +246,24 @@ test "settings from before presets followed the display keep their choice" {
     assert s.preset() == .Custom && s.video(2560, 1440) == Video { width: 2560, height: 1440, fps: 60, mbps: 30, codec: .Hevc }
     s.use_preset(.Medium, 1440)
     assert Settings.read(std.json.encode(s)).preset() == .Medium
+}
+
+/// How far back to hold, in seconds: the longest clip a hotkey saves, or a key of the Stream Deck,
+/// which asks for `deck`. A hotkey without keys yet saves nothing.
+pub fn Settings.held(s: Settings, deck: u32) -> u32 {
+    let most = deck
+    for h in s.hotkeys { if h.saves() && h.key != 0 { most = std.num.max(most, h.seconds) } }
+    std.num.clamp(most, SHORTEST_HELD, LONGEST_CLIP)
+}
+
+/// Held even when nothing asks for more, for the clips the tray menu offers.
+priv const SHORTEST_HELD: u32 = 10
+
+test "what is held follows the longest clip asked for" {
+    let s = Settings { hotkeys: [Hotkey { key: 0x75, seconds: 30 }, Hotkey { key: 0x76, seconds: 90 }, Hotkey { key: 0x77, seconds: 300, record: true }, Hotkey { seconds: 500 }] }
+    assert s.held(0) == 90 && s.held(120) == 120 && s.held(5000) == 600
+    s.hotkeys = [Hotkey { mark: true }]
+    assert s.held(0) == 10
 }
 
 test "a clip's size follows the settings" {

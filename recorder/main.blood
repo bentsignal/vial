@@ -94,6 +94,8 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     let _ = win.Api.co_initialize(0, 2)
     stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
+    // The page outlives a recorder while others have it open. The Stream Deck plugin tells this one again.
+    page.set(.Deck, 0)
     let settings = win.load_settings()
     set_autostart(settings.autostart)
     let s = Shared {
@@ -180,6 +182,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
             win.ASK_SOUND => sound(s, chimes, sound_of(l))
             win.ASK_RECORD => { ask_record(s, chimes, l); shown = tray.follow(s, shown) }
             win.ASK_MARK => mark(s, chimes)
+            win.ASK_HOLD => { s.control.with { mut c => c.deck = std.num.min(l, clip.LONGEST_CLIP.to_u64()).to_u32() }; s.page.set(.Deck, l) }
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = win.load_settings()
@@ -190,7 +193,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     let marks = new.marks != c.settings.marks
                     // Only what changes the encoded video starts the recording again.
                     let same = new.quality == c.settings.quality && new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
-                        && new.codec() == c.settings.codec() && new.seconds == c.settings.seconds && new.display == c.settings.display
+                        && new.codec() == c.settings.codec() && new.display == c.settings.display
                     if !same { c.version += 1 }
                     c.settings = new.clone()
                     marks
@@ -216,7 +219,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 if what == CLICK { open_library("") }
                 if what == RIGHT_CLICK {
                     let recording = s.page.get(.Recording) != 0
-                    match tray.menu(s.control.with({ mut c => c.settings.clone() }), recording) {
+                    let (settings, held) = s.control.with { mut c => (c.settings.clone(), c.held()) }
+                    match tray.menu(settings, held, recording) {
                         .Library => open_library("")
                         .Update => open_library("--update")
                         .Clip(seconds) => request(s, chimes, .Clip { id: 0, seconds, at: win.now() })
