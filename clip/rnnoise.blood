@@ -1,0 +1,569 @@
+/// RNNoise: a small neural network that hears which bands of each hundredth of a second are voice, and
+/// turns the rest down, typing and clicks as well as steady noise. A port of `denoise.c`, `pitch.c` and
+/// `celt_lpc.c` of RNNoise (https://gitlab.xiph.org/xiph/rnnoise), Copyright (c) 2007-2024 Jean-Marc
+/// Valin, Xiph.Org Foundation, Mozilla, Amazon and Mark Borgerding, under the BSD license in
+/// THIRD-PARTY-NOTICES.txt. It works at 48 kHz on frames of 480 samples, as loud as 16-bit sound.
+namespace clip
+
+pub const DENOISE_FRAME: u64 = 480
+priv const WINDOW: u64 = 960
+priv const FREQS: u64 = 481
+priv const BANDS32: u64 = 32
+priv const PITCH_MIN: u64 = 60
+priv const PITCH_MAX: u64 = 768
+priv const PITCH_FRAME: u64 = 960
+priv const PITCH_BUF: u64 = PITCH_MAX + PITCH_FRAME
+
+/// Where each band starts, in bins of 50 Hz.
+priv const EBAND: [u64; 34] = [0, 2, 4, 6, 8, 10, 12, 15, 18, 21, 24, 28, 32, 36, 41, 47, 53, 60, 68, 77, 87, 98, 110, 124, 140, 157, 176, 198, 223, 251, 282, 317, 356, 400]
+
+/// The tables RNNoise works out once.
+priv struct Tables { half_window: Vec<f32>, dct: Vec<f32>, fft: Fft }
+
+priv fn Tables.new() -> Tables {
+    let t = Tables { half_window: [], dct: [], fft: Fft.new(WINDOW, [4, 4, 4, 3, 5]) }
+    for i in 0..DENOISE_FRAME {
+        let s = std.f64.sin(0.5 * std.f64.PI * (i.to_f64() + 0.5) / DENOISE_FRAME.to_f64())
+        t.half_window.push(std.f64.sin(0.5 * std.f64.PI * s * s).to_f32())
+    }
+    for i in 0..BANDS32 {
+        for j in 0..BANDS32 {
+            let c = std.f64.cos((i.to_f64() + 0.5) * j.to_f64() * std.f64.PI / BANDS32.to_f64())
+            t.dct.push((if j == 0 { c * std.f64.sqrt(0.5) } else { c }).to_f32())
+        }
+    }
+    move t
+}
+
+/// A complex Fourier transform of any size made of small factors, unscaled.
+priv struct Fft { n: u64, stages: Vec<Stage>, order: Vec<u64>, re: Vec<f32>, im: Vec<f32> }
+
+/// One pass: `p` transforms of `span` points each become one of `span * p`. `twr`/`twi` turn each of the
+/// `p` parts (`k * p + q`), and `rootr`/`rooti` are the `p`-point transform (`r * p + q`).
+priv struct Stage { p: u64, span: u64, twr: Vec<f32>, twi: Vec<f32>, rootr: Vec<f32>, rooti: Vec<f32> }
+
+priv fn turn(t: u64, n: u64) -> (f32, f32) {
+    let a = -2.0 * std.f64.PI * t.to_f64() / n.to_f64()
+    (std.f64.cos(a).to_f32(), std.f64.sin(a).to_f32())
+}
+
+/// `radices` in the order they are applied; their product is `n`.
+priv fn Fft.new(n: u64, radices: [u64]) -> Fft {
+    let f = Fft { n, stages: [], order: [0], re: Vec.filled(n, 0.0f32), im: Vec.filled(n, 0.0f32) }
+    // Where each input goes: the last factor splits the input first, by its remainder.
+    let span: u64 = 1
+    for p in radices {
+        let next: Vec<u64> = Vec.filled(span * p, 0u64)
+        for q in 0..p { for j in 0..span { next[q * span + j] = f.order[j] * p + q } }
+        f.order = move next
+        let s = Stage { p, span, twr: [], twi: [], rootr: [], rooti: [] }
+        for k in 0..span { for q in 0..p { let (c, si) = turn(q * k, span * p); s.twr.push(c); s.twi.push(si) } }
+        for r in 0..p { for q in 0..p { let (c, si) = turn(q * r % p, p); s.rootr.push(c); s.rooti.push(si) } }
+        f.stages.push(move s)
+        span *= p
+    }
+    move f
+}
+
+/// `re` and `im` become their transform.
+priv fn Fft.run(mut f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
+    let n = f.n
+    for i in 0..n { f.re[i] = re[i]; f.im[i] = im[i] }
+    for i in 0..n { re[i] = f.re[f.order[i]]; im[i] = f.im[f.order[i]] }
+    let ur: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let ui: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    for s in f.stages {
+        let p = s.p
+        let span = s.span
+        let b: u64 = 0
+        while b < n {
+            for k in 0..span {
+                for q in 0..p {
+                    let at = b + k + q * span
+                    let c = s.twr[k * p + q]
+                    let si = s.twi[k * p + q]
+                    ur[q] = re[at] * c - im[at] * si
+                    ui[q] = re[at] * si + im[at] * c
+                }
+                if p == 4 {
+                    // Four points need no multiplications: only i, -1 and -i.
+                    let (t0r, t0i, t1r, t1i) = (ur[0] + ur[2], ui[0] + ui[2], ur[0] - ur[2], ui[0] - ui[2])
+                    let (t2r, t2i, t3r, t3i) = (ur[1] + ur[3], ui[1] + ui[3], ur[1] - ur[3], ui[1] - ui[3])
+                    let a = b + k
+                    re[a] = t0r + t2r
+                    im[a] = t0i + t2i
+                    re[a + span] = t1r + t3i
+                    im[a + span] = t1i - t3r
+                    re[a + 2 * span] = t0r - t2r
+                    im[a + 2 * span] = t0i - t2i
+                    re[a + 3 * span] = t1r - t3i
+                    im[a + 3 * span] = t1i + t3r
+                    continue
+                }
+                for r in 0..p {
+                    let sr: f32 = 0.0
+                    let sim: f32 = 0.0
+                    for q in 0..p {
+                        let c = s.rootr[r * p + q]
+                        let si = s.rooti[r * p + q]
+                        sr += ur[q] * c - ui[q] * si
+                        sim += ur[q] * si + ui[q] * c
+                    }
+                    re[b + k + r * span] = sr
+                    im[b + k + r * span] = sim
+                }
+            }
+            b += span * p
+        }
+    }
+}
+
+/// Noise suppression for one stream of sound.
+pub struct Denoiser {
+    tables: Tables
+    analysis: Vec<f32>, synthesis: Vec<f32>, pitch_buf: Vec<f32>
+    last_gain: f32 = 0.0
+    last_period: i64 = 0
+    hp: Vec<f32>
+    lastg: Vec<f32>
+    recall: Recall
+    /// The frame before, which is what comes out: the pitch filter needs one frame to look at.
+    dxr: Vec<f32>, dxi: Vec<f32>, dpr: Vec<f32>, dpi: Vec<f32>
+    dex: Vec<f32>, dep: Vec<f32>, dexp: Vec<f32>
+    /// Room to work in.
+    xr: Vec<f32>, xi: Vec<f32>, pr: Vec<f32>, pi: Vec<f32>, ex: Vec<f32>, ep: Vec<f32>, exp: Vec<f32>
+    features: Vec<f32>, gains: Vec<f32>, wr: Vec<f32>, wi: Vec<f32>
+}
+
+priv fn floats0(n: u64) -> Vec<f32> { Vec.filled(n, 0.0f32) }
+
+pub fn Denoiser.new() -> Denoiser {
+    Denoiser {
+        tables: Tables.new(), analysis: floats0(DENOISE_FRAME), synthesis: floats0(DENOISE_FRAME), pitch_buf: floats0(PITCH_BUF), hp: floats0(2), lastg: floats0(BANDS32)
+        recall: fresh_recall(), dxr: floats0(FREQS), dxi: floats0(FREQS), dpr: floats0(FREQS), dpi: floats0(FREQS), dex: floats0(BANDS32), dep: floats0(BANDS32), dexp: floats0(BANDS32)
+        xr: floats0(FREQS), xi: floats0(FREQS), pr: floats0(FREQS), pi: floats0(FREQS), ex: floats0(BANDS32), ep: floats0(BANDS32), exp: floats0(BANDS32)
+        features: floats0(FEATURES), gains: floats0(BANDS32), wr: floats0(WINDOW), wi: floats0(WINDOW)
+    }
+}
+
+/// Cleans one frame of `DENOISE_FRAME` samples into `out`, which lags two frames behind. Says how likely
+/// a voice is.
+pub fn Denoiser.frame(mut d: Denoiser, mut net: Net, input: [f32], mut out: Vec<f32>) -> f32 {
+    // A high-pass filter below about 60 Hz, as RNNoise was trained with.
+    let x: Vec<f32> = Vec.with_capacity(DENOISE_FRAME)
+    for i in 0..DENOISE_FRAME {
+        let xi = input[i]
+        let yi = xi + d.hp[0]
+        d.hp[0] = (d.hp[1].to_f64() + (-2.0 * xi.to_f64() + 1.99599f32.to_f64() * yi.to_f64())).to_f32()
+        d.hp[1] = (xi.to_f64() - 0.99600f32.to_f64() * yi.to_f64()).to_f32()
+        x.push(yi)
+    }
+    let voice: f32 = 0.0
+    if !d.features_of(x) {
+        voice = net_hear(mut net, mut d.recall, d.features, mut d.gains)
+        d.pitch_filter()
+        for i in 0..BANDS32 {
+            // At most this much quieter each frame, as sound dies away in a room.
+            d.gains[i] = std.f32.max(d.gains[i], 0.6 * d.lastg[i])
+            d.lastg[i] = std.f32.min(1.0, d.gains[i] * (d.dex[i] + 1e-3) / (d.ex[i] + 1e-3))
+        }
+        let gf = interpolate(d.gains)
+        for i in 0..FREQS { d.dxr[i] *= gf[i]; d.dxi[i] *= gf[i] }
+    }
+    d.synthesize(mut out)
+    for i in 0..FREQS { d.dxr[i] = d.xr[i]; d.dxi[i] = d.xi[i]; d.dpr[i] = d.pr[i]; d.dpi[i] = d.pi[i] }
+    for i in 0..BANDS32 { d.dex[i] = d.ex[i]; d.dep[i] = d.ep[i]; d.dexp[i] = d.exp[i] }
+    voice
+}
+
+/// Works out this frame's spectrum, its pitch and the features the network reads. Says whether the
+/// frame is silent, which leaves the network as it was.
+priv fn Denoiser.features_of(mut d: Denoiser, x: [f32]) -> bool {
+    d.pitch_buf.copy_within(0, DENOISE_FRAME, PITCH_BUF - DENOISE_FRAME)
+    for i in 0..DENOISE_FRAME { d.pitch_buf[PITCH_BUF - DENOISE_FRAME + i] = x[i] }
+    let lp = downsample(d.pitch_buf)
+    let found = pitch_search(lp[PITCH_MAX / 2..], lp, PITCH_FRAME, PITCH_MAX - 3 * PITCH_MIN)
+    let index = (PITCH_MAX - found).to_i64()
+    let (gain, period) = remove_doubling(lp, PITCH_MAX, PITCH_MIN, PITCH_FRAME, index, d.last_period, d.last_gain)
+    d.last_period = period
+    d.last_gain = gain
+
+    // This frame and the one a pitch period back, both real, go through one transform together.
+    let from = (PITCH_BUF - WINDOW).to_i64() - period
+    for i in 0..DENOISE_FRAME { d.wr[i] = d.analysis[i]; d.wr[DENOISE_FRAME + i] = x[i]; d.analysis[i] = x[i] }
+    for i in 0..WINDOW { d.wi[i] = d.pitch_buf[(from + i.to_i64()).to_u64()] }
+    let scale = 1.0 / WINDOW.to_f32()
+    for i in 0..DENOISE_FRAME {
+        let w = d.tables.half_window[i] * scale
+        d.wr[i] *= w
+        d.wr[WINDOW - 1 - i] *= w
+        d.wi[i] *= w
+        d.wi[WINDOW - 1 - i] *= w
+    }
+    d.tables.fft.run(mut d.wr, mut d.wi)
+    for k in 0..FREQS {
+        let m = (WINDOW - k) % WINDOW
+        let (zr, zi, mr, mi) = (d.wr[k], d.wi[k], d.wr[m], d.wi[m])
+        d.xr[k] = 0.5 * (zr + mr)
+        d.xi[k] = 0.5 * (zi - mi)
+        d.pr[k] = 0.5 * (zi + mi)
+        d.pi[k] = 0.5 * (mr - zr)
+    }
+    band_energy(d.xr, d.xi, d.xr, d.xi, mut d.ex)
+    band_energy(d.pr, d.pi, d.pr, d.pi, mut d.ep)
+    band_energy(d.xr, d.xi, d.pr, d.pi, mut d.exp)
+    for i in 0..BANDS32 { d.exp[i] = d.exp[i] / std.f64.sqrt(0.001 + (d.ex[i] * d.ep[i]).to_f64()).to_f32() }
+    let corr = d.dct(d.exp)
+    for i in 0..BANDS32 { d.features[BANDS32 + i] = corr[i] }
+    d.features[2 * BANDS32] = 0.01 * (period - 300).to_f32()
+    let ly: Vec<f32> = Vec.with_capacity(BANDS32)
+    let most: f32 = -2.0
+    let follow: f32 = -2.0
+    let e: f32 = 0.0
+    for i in 0..BANDS32 {
+        let l = std.f64.log10((1e-2 + d.ex[i]).to_f64()).to_f32()
+        let l = std.f32.max(most - 7.0, std.f32.max(follow - 1.5, l))
+        most = std.f32.max(most, l)
+        follow = std.f32.max(follow - 1.5, l)
+        e += d.ex[i]
+        ly.push(l)
+    }
+    if e < 0.04 {
+        for i in 0..FEATURES { d.features[i] = 0.0 }
+        return true
+    }
+    let c = d.dct(ly)
+    for i in 0..BANDS32 { d.features[i] = c[i] }
+    d.features[0] -= 12.0
+    d.features[1] -= 4.0
+    false
+}
+
+/// Back from the spectrum of the frame before, overlapped with the end of the one before that.
+priv fn Denoiser.synthesize(mut d: Denoiser, mut out: Vec<f32>) {
+    for i in 0..FREQS { d.wr[i] = d.dxr[i]; d.wi[i] = d.dxi[i] }
+    for i in FREQS..WINDOW { d.wr[i] = d.dxr[WINDOW - i]; d.wi[i] = 0.0 - d.dxi[WINDOW - i] }
+    d.tables.fft.run(mut d.wr, mut d.wi)
+    // The transform backwards is the transform forwards read backwards.
+    let first = d.wr[0]
+    for i in 1..WINDOW / 2 { let t = d.wr[i]; d.wr[i] = d.wr[WINDOW - i]; d.wr[WINDOW - i] = t }
+    d.wr[0] = first
+    for i in 0..DENOISE_FRAME {
+        d.wr[i] *= d.tables.half_window[i]
+        d.wr[WINDOW - 1 - i] *= d.tables.half_window[i]
+    }
+    for i in 0..DENOISE_FRAME { out[i] = d.wr[i] + d.synthesis[i]; d.synthesis[i] = d.wr[DENOISE_FRAME + i] }
+}
+
+priv fn Denoiser.dct(d: Denoiser, x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(BANDS32)
+    let k = std.f64.sqrt(2.0 / 22.0).to_f32()
+    for i in 0..BANDS32 {
+        let sum: f32 = 0.0
+        for j in 0..BANDS32 { sum += x[j] * d.tables.dct[j * BANDS32 + i] }
+        out.push(sum * k)
+    }
+    out
+}
+
+/// Brings back the voice's harmonics that the gains took out with the noise, from the frame a pitch
+/// period before, as much as that frame is like this one.
+priv fn Denoiser.pitch_filter(mut d: Denoiser) {
+    let r: Vec<f32> = Vec.with_capacity(BANDS32)
+    for i in 0..BANDS32 {
+        let e = d.dexp[i]
+        let g = d.gains[i]
+        let v = if e > g { 1.0f32 } else { e * e * (1.0 - g * g) / (0.001 + g * g * (1.0 - e * e)) }
+        let v = std.f64.sqrt(std.f32.min(1.0, std.f32.max(0.0, v)).to_f64()).to_f32()
+        r.push(v * std.f64.sqrt((d.dex[i] / (1e-8 + d.dep[i])).to_f64()).to_f32())
+    }
+    let rf = interpolate(r)
+    for i in 0..FREQS { d.dxr[i] += rf[i] * d.dpr[i]; d.dxi[i] += rf[i] * d.dpi[i] }
+    let now: Vec<f32> = Vec.filled(BANDS32, 0.0f32)
+    band_energy(d.dxr, d.dxi, d.dxr, d.dxi, mut now)
+    let norm: Vec<f32> = Vec.with_capacity(BANDS32)
+    for i in 0..BANDS32 { norm.push(std.f64.sqrt((d.dex[i] / (1e-8 + now[i])).to_f64()).to_f32()) }
+    let nf = interpolate(norm)
+    for i in 0..FREQS { d.dxr[i] *= nf[i]; d.dxi[i] *= nf[i] }
+}
+
+/// What two spectra have in common in each band, or one's energy when both are the same; bands overlap
+/// in triangles.
+priv fn band_energy(ar: [f32], ai: [f32], br: [f32], bi: [f32], mut out: Vec<f32>) {
+    let sum: Vec<f32> = Vec.filled(BANDS32 + 2, 0.0f32)
+    for i in 0..BANDS32 + 1 {
+        let size = EBAND[i + 1] - EBAND[i]
+        for j in 0..size {
+            let frac = j.to_f32() / size.to_f32()
+            let k = EBAND[i] + j
+            let t = ar[k] * br[k] + ai[k] * bi[k]
+            sum[i] += (1.0 - frac) * t
+            sum[i + 1] += frac * t
+        }
+    }
+    sum[1] = (sum[0] + sum[1]) * 2.0 / 3.0
+    sum[BANDS32] = (sum[BANDS32] + sum[BANDS32 + 1]) * 2.0 / 3.0
+    for i in 0..BANDS32 { out[i] = sum[i + 1] }
+}
+
+/// A value for each bin from one for each band. Above 20 kHz, nothing.
+priv fn interpolate(bands: [f32]) -> Vec<f32> {
+    let g: Vec<f32> = Vec.filled(FREQS, 0.0f32)
+    for i in 1..BANDS32 {
+        let size = EBAND[i + 1] - EBAND[i]
+        for j in 0..size {
+            let frac = j.to_f32() / size.to_f32()
+            g[EBAND[i] + j] = (1.0 - frac) * bands[i - 1] + frac * bands[i]
+        }
+    }
+    for j in 0..EBAND[1] { g[j] = bands[0] }
+    for j in EBAND[BANDS32]..EBAND[BANDS32 + 1] { g[j] = bands[BANDS32 - 1] }
+    g
+}
+
+/// Half the rate, low-passed and whitened, for finding the pitch.
+priv fn downsample(x: [f32]) -> Vec<f32> {
+    let n = x.len() / 2
+    let lp: Vec<f32> = Vec.filled(n, 0.0f32)
+    for i in 1..n { lp[i] = 0.5 * (0.5 * (x[2 * i - 1] + x[2 * i + 1]) + x[2 * i]) }
+    lp[0] = 0.5 * (0.5 * x[1] + x[0])
+    let ac = autocorrelation(lp, 4)
+    ac[0] *= 1.0001
+    for i in 1..5u64 {
+        let f = 0.008 * i.to_f32()
+        ac[i] -= ac[i] * f * f
+    }
+    let lpc = lpc_of(ac, 4)
+    let tmp: f32 = 1.0
+    for i in 0..4u64 {
+        tmp = 0.9 * tmp
+        lpc[i] *= tmp
+    }
+    let c1: f32 = 0.8
+    let num = [lpc[0] + 0.8, lpc[1] + c1 * lpc[0], lpc[2] + c1 * lpc[1], lpc[3] + c1 * lpc[2], c1 * lpc[3]]
+    let mem: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..n {
+        let sum = lp[i] + num[0] * mem[0] + num[1] * mem[1] + num[2] * mem[2] + num[3] * mem[3] + num[4] * mem[4]
+        mem[4] = mem[3]
+        mem[3] = mem[2]
+        mem[2] = mem[1]
+        mem[1] = mem[0]
+        mem[0] = lp[i]
+        lp[i] = sum
+    }
+    lp
+}
+
+priv fn autocorrelation(x: [f32], lag: u64) -> Vec<f32> {
+    let n = x.len()
+    let fast = n - lag
+    let ac: Vec<f32> = []
+    for k in 0..lag + 1 {
+        let s: f32 = 0.0
+        for j in 0..fast { s += x[j] * x[j + k] }
+        let d: f32 = 0.0
+        for i in k + fast..n { d += x[i] * x[i - k] }
+        ac.push(s + d)
+    }
+    ac
+}
+
+/// Levinson-Durbin, stopping at a gain of 30 dB.
+priv fn lpc_of(ac: [f32], p: u64) -> Vec<f32> {
+    let lpc: Vec<f32> = Vec.filled(p, 0.0f32)
+    let error = ac[0]
+    if ac[0] == 0.0 { return lpc }
+    for i in 0..p {
+        let rr: f32 = 0.0
+        for j in 0..i { rr += lpc[j] * ac[i - j] }
+        rr += ac[i + 1]
+        let r = 0.0 - rr / error
+        lpc[i] = r
+        for j in 0..(i + 1) / 2 {
+            let t1 = lpc[j]
+            let t2 = lpc[i - 1 - j]
+            lpc[j] = t1 + r * t2
+            lpc[i - 1 - j] = t2 + r * t1
+        }
+        error = error - r * r * error
+        if error < 0.001 * ac[0] { break }
+    }
+    lpc
+}
+
+priv fn inner(x: [f32], y: [f32], n: u64) -> f32 {
+    let sums = std.simd.f32x8.splat(0.0)
+    for i in 0..n / 8 { sums = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, i * 8), std.simd.f32x8.load_slice(y, i * 8), sums) }
+    let s = std.simd.f32x8.reduce_add(sums)
+    for i in n / 8 * 8..n { s += x[i] * y[i] }
+    s
+}
+
+/// The two lags with the strongest normalised correlation.
+priv fn best_pitch(xcorr: [f32], y: [f32], len: u64, most: u64) -> (u64, u64) {
+    let syy: f32 = 1.0
+    let num: [f32; 2] = [-1.0, -1.0]
+    let den: [f32; 2] = [0.0, 0.0]
+    let best: [u64; 2] = [0, 1]
+    for j in 0..len { syy += y[j] * y[j] }
+    for i in 0..most {
+        if xcorr[i] > 0.0 {
+            let c = xcorr[i] * 1e-12
+            let n = c * c
+            if n * den[1] > num[1] * syy {
+                if n * den[0] > num[0] * syy {
+                    num[1] = num[0]
+                    den[1] = den[0]
+                    best[1] = best[0]
+                    num[0] = n
+                    den[0] = syy
+                    best[0] = i
+                } else {
+                    num[1] = n
+                    den[1] = syy
+                    best[1] = i
+                }
+            }
+        }
+        syy += y[i + len] * y[i + len] - y[i] * y[i]
+        syy = std.f32.max(1.0, syy)
+    }
+    (best[0], best[1])
+}
+
+/// The pitch period, in samples at half the rate times two, coarse first and then fine.
+priv fn pitch_search(x: [f32], y: [f32], len: u64, most: u64) -> u64 {
+    let lag = len + most
+    let x4: Vec<f32> = []
+    let y4: Vec<f32> = []
+    for j in 0..len / 4 { x4.push(x[2 * j]) }
+    for j in 0..lag / 4 { y4.push(y[2 * j]) }
+    let xcorr: Vec<f32> = Vec.filled(most / 2, 0.0f32)
+    for i in 0..most / 4 { xcorr[i] = inner(x4, y4[i..], len / 4) }
+    let (b0, b1) = best_pitch(xcorr, y4, len / 4, most / 4)
+    for i in 0..most / 2 {
+        xcorr[i] = 0.0
+        let i_ = i.to_i64()
+        if (i_ - 2 * b0.to_i64()).abs() > 2 && (i_ - 2 * b1.to_i64()).abs() > 2 { continue }
+        xcorr[i] = std.f32.max(-1.0, inner(x, y[i..], len / 2))
+    }
+    let (b0, _) = best_pitch(xcorr, y, len / 2, most / 2)
+    let offset: i64 = if b0 > 0 && b0 < most / 2 - 1 {
+        let a = xcorr[b0 - 1]
+        let b = xcorr[b0]
+        let c = xcorr[b0 + 1]
+        if c - a > 0.7 * (b - a) { 1 } else if a - c > 0.7 * (b - c) { -1 } else { 0 }
+    } else { 0 }
+    (2 * b0.to_i64() - offset).to_u64()
+}
+
+priv const SECOND_CHECK: [i64; 16] = [0, 0, 3, 2, 3, 2, 5, 2, 3, 2, 3, 2, 5, 2, 3, 2]
+
+/// `lp` from `base` on, where what comes before is the past.
+priv fn at(lp: [f32], base: i64, i: i64) -> f32 { lp[(base + i).to_u64()] }
+
+priv fn pitch_gain(xy: f32, xx: f32, yy: f32) -> f32 { (xy.to_f64() / std.f64.sqrt((1.0 + xx * yy).to_f64())).to_f32() }
+
+/// Checks whether the pitch found is a multiple of the real one. Gives the pitch's strength and period.
+priv fn remove_doubling(lp: [f32], maxperiod: u64, minperiod: u64, n: u64, t0: i64, prev_period: i64, prev_gain: f32) -> (f32, i64) {
+    let minperiod0 = minperiod.to_i64()
+    let maxp = (maxperiod / 2).to_i64()
+    let minp = (minperiod / 2).to_i64()
+    let t0 = t0 / 2
+    let prev_period = prev_period / 2
+    let n = n / 2
+    // `x` is `lp` from `maxp` on: what comes before is the past.
+    let t0 = if t0 >= maxp { maxp - 1 } else { t0 }
+    let t = t0
+    let xx: f32 = 0.0
+    let xy: f32 = 0.0
+    let x = lp[maxp.to_u64()..]
+    xx = inner(x, x, n)
+    xy = inner(x, lp[(maxp - t0).to_u64()..], n)
+    let yy_lookup: Vec<f32> = Vec.filled(maxp.to_u64() + 1, 0.0f32)
+    yy_lookup[0] = xx
+    let yy = xx
+    for i in 1..maxp + 1 {
+        yy = yy + at(lp, maxp, 0 - i) * at(lp, maxp, 0 - i) - at(lp, maxp, n.to_i64() - i) * at(lp, maxp, n.to_i64() - i)
+        yy_lookup[i.to_u64()] = std.f32.max(0.0, yy)
+    }
+    let yy = yy_lookup[t0.to_u64()]
+    let best_xy = xy
+    let best_yy = yy
+    let g0 = pitch_gain(xy, xx, yy)
+    let g = g0
+    for k in 2..16i64 {
+        let t1 = (2 * t0 + k) / (2 * k)
+        if t1 < minp { break }
+        let t1b = if k == 2 { if t1 + t0 > maxp { t0 } else { t0 + t1 } } else { (2 * SECOND_CHECK[k.to_u64()] * t0 + k) / (2 * k) }
+        let xy = 0.5 * (inner(x, lp[(maxp - t1).to_u64()..], n) + inner(x, lp[(maxp - t1b).to_u64()..], n))
+        let yy = 0.5 * (yy_lookup[t1.to_u64()] + yy_lookup[t1b.to_u64()])
+        let g1 = pitch_gain(xy, xx, yy)
+        let cont: f32 = if (t1 - prev_period).abs() <= 1 { prev_gain } else if (t1 - prev_period).abs() <= 2 && 5 * k * k < t0 { 0.5 * prev_gain } else { 0.0 }
+        let thresh = if t1 < 3 * minp { std.f32.max(0.4, 0.85 * g0 - cont) } else { std.f32.max(0.3, 0.7 * g0 - cont) }
+        if g1 > thresh {
+            best_xy = xy
+            best_yy = yy
+            t = t1
+            g = g1
+        }
+    }
+    let best_xy = std.f32.max(0.0, best_xy)
+    let pg = if best_yy <= best_xy { 1.0f32 } else { best_xy / (best_yy + 1.0) }
+    let xc: Vec<f32> = []
+    for k in 0..3i64 {
+        xc.push(inner(x, lp[(maxp - (t + k - 1)).to_u64()..], n))
+    }
+    let offset: i64 = if xc[2] - xc[0] > 0.7 * (xc[1] - xc[0]) { 1 } else if xc[0] - xc[2] > 0.7 * (xc[1] - xc[2]) { -1 } else { 0 }
+    let pg = if pg > g { g } else { pg }
+    let period = std.num.max(2 * t + offset, minperiod0)
+    (pg, period)
+}
+
+test "the transform of any size agrees with the sum it stands for" {
+    let f = Fft.new(60, [4, 3, 5])
+    let re: Vec<f32> = []
+    let im: Vec<f32> = []
+    for i in 0..60u64 { re.push(std.f32.sin(i.to_f32() * 0.37) + (i % 7).to_f32() * 0.1); im.push((i % 3).to_f32() * 0.2) }
+    let (r0, i0) = (re.clone(), im.clone())
+    f.run(mut re, mut im)
+    for k in 0..60u64 {
+        let sr: f64 = 0.0
+        let si: f64 = 0.0
+        for n in 0..60u64 {
+            let a = -2.0 * std.f64.PI * (k * n).to_f64() / 60.0
+            sr += r0[n].to_f64() * std.f64.cos(a) - i0[n].to_f64() * std.f64.sin(a)
+            si += r0[n].to_f64() * std.f64.sin(a) + i0[n].to_f64() * std.f64.cos(a)
+        }
+        assert std.f64.abs(re[k].to_f64() - sr) < 0.001 && std.f64.abs(im[k].to_f64() - si) < 0.001
+    }
+}
+
+test "it hears what RNNoise itself hears" {
+    // Steady noise and clicks of keys, as in the tests of `Voice`; RNNoise's C code, with its 8-bit
+    // weights, makes of frames 100 to 300 a mean voice of 0.2914 and sound of 4.088 from 315.97.
+    let net = Net.load()
+    let d = Denoiser.new()
+    let a: u32 = 1
+    let frame: Vec<f32> = []
+    let out: Vec<f32> = Vec.filled(DENOISE_FRAME, 0.0f32)
+    let voice: f32 = 0.0
+    let sum: f32 = 0.0
+    for i in 0..300 * DENOISE_FRAME {
+        a = a.wrapping_mul(1664525).wrapping_add(1013904223)
+        let n1 = (a >> 8).to_f32() / 16_777_216.0 - 0.5
+        a = a.wrapping_mul(1664525).wrapping_add(1013904223)
+        let n2 = (a >> 8).to_f32() / 16_777_216.0 - 0.5
+        frame.push((0.02 * n1 + 0.3 * n2 * std.f32.exp(0.0 - (i % 7200).to_f32() / 120.0)) * 32_768.0)
+        if frame.len() < DENOISE_FRAME { continue }
+        let v = d.frame(mut net, frame, mut out)
+        frame.clear()
+        if i / DENOISE_FRAME >= 100 {
+            voice += v
+            for x in out { sum += x * x }
+        }
+    }
+    let voice = voice / 200.0
+    let rms = std.f32.sqrt(sum / (200 * DENOISE_FRAME).to_f32())
+    assert std.f32.abs(voice - 0.2914) < 0.01 && std.f32.abs(rms - 4.088) < 0.1
+}

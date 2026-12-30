@@ -21,7 +21,7 @@ pub struct Settings {
     pub microphone_id: str = ""
     /// How loud the microphone is in clips, in percent, up to 200: it is heard as `voice_gain` says.
     pub microphone_volume: u32 = 100
-    /// Take the steady noise around the voice out of the microphone (`Voice`).
+    /// Take the noise around the voice out of the microphone, typing too (`Voice`).
     pub noise_suppression: bool = true
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
