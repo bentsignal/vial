@@ -83,6 +83,10 @@ pub enum Msg {
     PickMicrophone { index: Option<u64> }
     PickFolder
     OpenFolder
+    /// Asks for a file to make number `which` of `clip.SOUNDS` of, goes back to Vial's own, or plays it.
+    PickSound { which: u64 }
+    VialSound { which: u64 }
+    TrySound { which: u64 }
     StreamDeck
     Check
     Update
@@ -540,6 +544,12 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             let folder = win.pick_folder(win.Api.foreground_window())
             if folder.len() > 0 { s.settings.folder = folder; s.save_settings(); s.rescan(d) }
         }
+        .PickSound(which) => {
+            let from = win.pick_sound(s.window, "Pick a sound for: ${clip.SOUNDS[which]}")
+            if from.len() > 0 { d.add(.Sound { which, from }); s.waiting += 1 }
+        }
+        .VialSound(which) => s.use_sound(which, "")
+        .TrySound(which) => { let _ = win.ask(win.ASK_SOUND, 0, which) }
         .OpenFolder => { let f = s.folder(); let _ = try { std.sys.Fs.make_dir_all(f)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(f, "") }
         .StreamDeck => {
             let plugin = "${win.folder_of(win.program_path())}\\Vial.streamDeckPlugin"
@@ -687,6 +697,22 @@ pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     s.settle = 0
     s.save_settings()
     if s.settle_sound is .Some(which) { let _ = win.ask(win.ASK_SOUND, 0, which) }
+}
+
+/// Plays `file` for number `which` of `clip.SOUNDS` from now on, or Vial's own if it is empty, and lets
+/// it be heard. The one before goes, if it was this Vial's and nothing else plays it.
+priv fn State.use_sound(mut s: State, which: u64, move file: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let old = s.settings.sound_file(which)
+    s.settings.set_sound_file(which, file)
+    s.save_settings()
+    let _ = win.ask(win.ASK_SOUND, 0, which)
+    // In a folder of its own there: `make_sound`.
+    let mine = win.folder_of(win.folder_of(old)) == win.sounds_folder()
+    let used = false
+    for n in 0..clip.SOUNDS.len() { if s.settings.sound_file(n) == old { used = true } }
+    if mine && !used {
+        let _ = try { std.sys.Fs.remove_tree(win.folder_of(old))?; true } catch { std.sys.IoError { .. } => false }
+    }
 }
 
 priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -903,6 +929,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             else if copied == 0 { if there == 1 { "It is in stable already" } else { "They are in stable already" } }
             else if copied + there == 1 { "Copied to stable" } else { "Copied ${copied + there} files to stable" }
         )
+        .Sound { which, file } => s.use_sound(which, file.clone())
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }

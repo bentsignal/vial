@@ -166,6 +166,7 @@ pub shareable extern service Api {
     fn mf_create_buffer(size: u32, mut out: u64) -> i32 = "MFCreateMemoryBuffer";
     fn mf_create_dxgi_manager(mut token: u32, mut out: u64) -> i32 = "MFCreateDXGIDeviceManager";
     fn mf_surface_buffer(@ptr iid: [Guid], surface: u64, sub: u32, bottom_up: i32, mut out: u64) -> i32 = "MFCreateDXGISurfaceBuffer";
+    fn mf_source_reader(@ptr url: [u16], attrs: u64, mut out: u64) -> i32 = "MFCreateSourceReaderFromURL";
     fn mft_enum(@ptr category: [Guid], flags: u32, @ptr input: [Guid], @ptr output: [Guid], attrs: u64, mut list: u64, mut count: u32) -> i32 = "MFTEnum2";
 }
 

@@ -166,7 +166,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
     let _ = win.Api.set_window_timer(hwnd, 1, 2000, 0)
     let msg = win.zalloc(win.SIZEOF_MSG)
     let shown = ("", Face.Ready)
-    let chimes = Chimes.new()
+    let chimes = Chimes.new(s.control.with({ mut c => c.settings.clone() }))
     let played = Played {}
     hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() }))
     // Presses are answered at once, however busy the game keeps the processor.
@@ -186,6 +186,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
             win.ASK_QUIT => break
             win.ASK_RELOAD => {
                 let new = win.load_settings()
+                chimes.follow(new)
                 set_autostart(new.autostart)
                 hotkeys(s, hwnd, new.hotkeys)
                 let marks = s.control.with { mut c =>
