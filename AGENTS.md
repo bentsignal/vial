@@ -27,8 +27,10 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Quality follows the display: High records at its own size, and the bitrate is worked out from the
-  size, frame rate and format (`Settings.video`). H.264 stays the default, because everything plays it;
-  HEVC and AV1 are offered only when the graphics card can encode them (`win.encodable`).
+  size, frame rate and format (`Settings.video`). Calm pictures take less: the encoder may not go finer
+  than `FINEST` (`win/encoder.blood`), past what anyone can see. H.264 stays the default, because
+  everything plays it; HEVC and AV1 are offered only when the graphics card can encode them
+  (`win.encodable`).
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - Deleting asks first and goes to the recycle bin.
 - What Vial does by itself asks the first time, with one click to stop it, and a no is kept for good: opening
