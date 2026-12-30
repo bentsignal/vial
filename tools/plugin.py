@@ -11,3 +11,4 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr(ROOT + "manifest.json", json.dumps(manifest, indent=2))
     for name in sorted(os.listdir(folder)): z.write(os.path.join(folder, name), ROOT + name)
     for name in sorted(os.listdir("assets/streamdeck")): z.write("assets/streamdeck/" + name, ROOT + "images/" + name)
+    for name in sorted(os.listdir("streamdeck/pi")): z.write("streamdeck/pi/" + name, ROOT + "pi/" + name)
