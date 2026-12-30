@@ -92,7 +92,7 @@ int main(void){
   G(MF_TRANSFORM_ASYNC_UNLOCK);G(MF_SA_D3D11_AWARE);G(MFSampleExtension_CleanPoint);G(MF_LOW_LATENCY);
   G(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING);G(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING);G(MF_SOURCE_READER_D3D_MANAGER);G(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS);
   G(MF_MEDIA_ENGINE_CALLBACK);G(MF_MEDIA_ENGINE_DXGI_MANAGER);G(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT);
-  G(CODECAPI_AVEncCommonRateControlMode);G(CODECAPI_AVEncCommonMeanBitRate);G(CODECAPI_AVEncCommonMaxBitRate);G(CODECAPI_AVEncMPVGOPSize);G(CODECAPI_AVEncMPVDefaultBPictureCount);G(CODECAPI_AVEncCommonQualityVsSpeed);G(CODECAPI_AVEncVideoForceKeyFrame);G(CODECAPI_AVLowLatencyMode);G(CODECAPI_AVEncCommonQuality);G(CODECAPI_AVEncCommonBufferSize);
+  G(CODECAPI_AVEncCommonRateControlMode);G(CODECAPI_AVEncCommonMeanBitRate);G(CODECAPI_AVEncCommonMaxBitRate);G(CODECAPI_AVEncMPVGOPSize);G(CODECAPI_AVEncMPVDefaultBPictureCount);G(CODECAPI_AVEncCommonQualityVsSpeed);G(CODECAPI_AVEncVideoForceKeyFrame);G(CODECAPI_AVLowLatencyMode);G(CODECAPI_AVEncCommonQuality);G(CODECAPI_AVEncCommonBufferSize);G(CODECAPI_AVEncVideoMinQP);
   puts("");
 #define S(T) printf("pub const SIZEOF_%s: u64 = %zu\n",#T,sizeof(T))
 #define O(T,F) printf("pub const %s_%s: u64 = %zu\n",#T,#F,offsetof(T,F))

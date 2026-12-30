@@ -6,6 +6,9 @@ priv const SURFACES: u64 = 8
 /// Pictures that may wait for the encoder. It is sometimes busy just when the next one is there.
 priv const QUEUE: u64 = 3
 priv const HR_FALSE: i32 = 1
+/// The finest quantizer H.264 and HEVC may use. At High it took a calm game's clips a third smaller and
+/// left busy ones as they were, and VMAF moved by less than a point.
+priv const FINEST: u32 = 20
 
 pub struct Encoder {
     gpu: Gpu
@@ -114,6 +117,9 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, codec: clip.C
         // One keyframe a second: clips start on them.
         option(api, scratch, CODECAPI_AVEncMPVGOPSize, fps)
         option(api, scratch, CODECAPI_AVEncMPVDefaultBPictureCount, 0)
+        // Rate control alone spends the whole rate even where nobody could see the difference.
+        // AV1 counts its quantizers differently.
+        if codec != .Av1 { option(api, scratch, CODECAPI_AVEncVideoMinQP, FINEST) }
     }
 
     let out = media_type()?

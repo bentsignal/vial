@@ -185,8 +185,8 @@ priv fn fit(lines: u32, display_w: u32, display_h: u32) -> (u32, u32) {
     ((w + 1) & 0xffff_fffe, lines & 0xffff_fffe)
 }
 
-/// What a clip takes in a busy game, in megabytes, with sound. Encoders spend all they are given,
-/// whatever the resolution, frame rate or format; only small pictures cannot use a high quality.
+/// What a clip takes in a busy game, in megabytes, with sound. Busy pictures get all the encoder is
+/// given, whatever the resolution, frame rate or format; calm ones and small ones take less.
 /// `CEILING`, in thousandths of a bit for each pixel, was measured with NVIDIA's encoder.
 pub fn Settings.megabytes(s: Settings, seconds: u32, display_w: u32, display_h: u32) -> u64 {
     let v = s.video(display_w, display_h)
