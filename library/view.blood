@@ -623,7 +623,7 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
     v.row_ix(k, ui.Box { align: .Center, h: .Fixed(if taken { 66.0 } else { 48.0 }), gap: 10.0, pad: ROW }) { mut v =>
         // Beside the keys there is no room for more than the choices.
         v.col("what", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
-            keycap(mut v, if choosing { "Press the keys" } else { h.name() }, choosing, .ChooseKey(k))
+            keycap(mut v, if choosing { "Press the keys" } else if h.key == 0 { "Choose keys" } else { h.name() }, choosing, .ChooseKey(k))
             if taken { v.text("taken", "In use elsewhere", v.style(text_style(12.0, ui.FACE_REGULAR, warning()))) }
         }
         v.space()

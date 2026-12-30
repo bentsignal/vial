@@ -520,16 +520,16 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             }
             s.save_settings()
         }
-        .ChooseKey(index) => {
-            let same = s.choosing == .Some(index)
-            s.stop_choosing()
-            if !same { s.start_choosing(index) }
-        }
+        // Pressed again while it waits, it goes on waiting: Escape or a click elsewhere stops it.
+        .ChooseKey(index) => if s.choosing != .Some(index) { s.stop_choosing(); s.start_choosing(index) }
         .AddKey => {
+            // One that has no keys yet is given them first.
+            for i in 0..s.settings.hotkeys.len() { if s.settings.hotkeys[i].key == 0 { s.stop_choosing(); s.start_choosing(i); return } }
             // Another length than the ones there are.
             let seconds: u32 = 30
             for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n && h.saves() }) { seconds = n; break } }
             s.settings.hotkeys.push(clip.Hotkey { seconds })
+            s.save_settings()
             s.start_choosing(s.settings.hotkeys.len() - 1)
         }
         .PickMicrophone(index) => {
@@ -631,18 +631,13 @@ priv fn hotkey_of(msg: Msg) -> Option<u64> {
     }
 }
 
-/// Stops waiting for keys. A hotkey that never got any goes, also from the file if what it does
-/// was saved meanwhile.
-priv fn State.stop_choosing(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let .Some(index) = s.choosing else { return }
+/// Stops waiting for keys. A hotkey that has none yet stays, to be given them later or removed:
+/// nothing that was chosen for it is lost.
+priv fn State.stop_choosing(mut s: State) needs { win.Os } {
+    if s.choosing.is_none() { return }
     s.choosing = .None
     s.dirty = true
     choose_key(s.window, false)
-    if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 {
-        s.drop_hotkey(index)
-        if s.length is .Some(l) { if l.index >= index { s.length = .None } }
-        s.save_settings()
-    }
     let _ = win.ask(win.ASK_KEYS, 0, 0)
 }
 
