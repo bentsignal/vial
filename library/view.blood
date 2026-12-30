@@ -797,7 +797,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
     v.scroll("settings", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
         let about = if s.mine is .Some(m) { "Vial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
-        section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
+        section(mut v, "keys", "Hotkeys", "") { mut v =>
             for k in 0..c.hotkeys.len() {
                 hotkey_row(s, k, mut v)
                 if own_length(s, k) { length_row(s, k, mut v) }
@@ -813,7 +813,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             }
             size_row(s, mut v)
         }
-        section(mut v, "games", "Games", "Counter-Strike tells Vial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
+        section(mut v, "games", "Games", "") { mut v =>
             switch(mut v, "marks", "Show kills and deaths on Counter-Strike clips", c.marks, .Set(.Marks))
             switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
         }
@@ -824,7 +824,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }
-        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, and one for a length you choose. Then a screenshot, a marker, and record, which is red while Vial records. They work whatever window is in front.") { mut v =>
+        section(mut v, "deck", "Stream Deck", "") { mut v =>
             deck_row(mut v)
         }
         section(mut v, "files", "Files", "") { mut v =>
