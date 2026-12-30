@@ -135,7 +135,12 @@ pub struct Opened {
     pub to: f64
     pub broken: bool = false
     pub trimming: bool = false
+    /// While the part that is kept is being made ready to copy.
+    pub copying: bool = false
 }
+
+/// Whether less than the whole clip is kept.
+pub fn Opened.cut(o: Opened) -> bool { o.from > 0.0 || o.to < o.item.seconds }
 
 /// A clip that is being given a name, and the name so far. `here` when it is typed where the open
 /// clip's name is, and not in a question.
@@ -451,7 +456,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
         }
-        .Copy => if targets.len() > 0 {
+        // A trimmed clip is copied as it is trimmed.
+        .Copy => if s.open is .Some(o) && o.item.video && o.cut() {
+            if !o.copying {
+                d.add(.CopyCut { path: o.item.path.clone(), from: o.from, to: o.to })
+                s.waiting += 1
+                s.with_open { mut o => o.copying = true }
+            }
+        } else if targets.len() > 0 {
             let picture = targets.len() == 1 && std.text.ascii_lower_str(targets[0]).ends_with(".png")
             let png: Vec<u8> = if !picture { [] } else { try { std.sys.Fs.read(targets[0])? } catch { std.sys.IoError { .. } => [] } }
             let copied = if targets.len() == 1 { "Copied" } else { "Copied ${targets.len()} files" }
@@ -914,6 +926,10 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 }
             }
         }
+        .CutReady(path) => {
+            s.with_open { mut o => o.copying = false }
+            s.say(if win.copy_files([path], []) { "Copied the trimmed part" } else { "Windows would not let the clipboard go. Try again." })
+        }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Vial is up to date" }) }
@@ -933,7 +949,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }
-        .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false }); s.say(why) }
+        .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false; o.copying = false }); s.say(why) }
     }
 }
 
