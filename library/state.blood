@@ -409,7 +409,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
     if !(msg is .LengthMenu { .. }) { if s.length is .Some(l) { s.length = .Some(Length { index: l.index }) } }
     s.tip = .Nothing
     s.tip_pressed = true
-    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
+    // What the hotkey does can be chosen before its keys, while they are waited for.
+    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) && hotkey_of(msg) != s.choosing { s.stop_choosing() }
     match msg {
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
@@ -619,13 +620,29 @@ priv fn State.start_choosing(mut s: State, index: u64) needs { win.Os } {
     choose_key(s.window, true)
 }
 
-/// Stops waiting for keys. A hotkey that never got any goes.
-priv fn State.stop_choosing(mut s: State) needs { win.Os } {
+/// The hotkey a message changes what it does.
+priv fn hotkey_of(msg: Msg) -> Option<u64> {
+    match msg {
+        .Set(change) => if change is .KeyDoes { index, .. } { .Some(index) } else { .None }
+        .OtherLength(index) => .Some(index)
+        .LengthMenu { index, .. } => .Some(index)
+        .LengthPick { index, .. } => .Some(index)
+        _ => .None
+    }
+}
+
+/// Stops waiting for keys. A hotkey that never got any goes, also from the file if what it does
+/// was saved meanwhile.
+priv fn State.stop_choosing(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let .Some(index) = s.choosing else { return }
     s.choosing = .None
     s.dirty = true
     choose_key(s.window, false)
-    if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 { s.drop_hotkey(index) }
+    if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 {
+        s.drop_hotkey(index)
+        if s.length is .Some(l) { if l.index >= index { s.length = .None } }
+        s.save_settings()
+    }
     let _ = win.ask(win.ASK_KEYS, 0, 0)
 }
 
