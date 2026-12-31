@@ -30,11 +30,11 @@ pub fn original(path: str, from: f64, to: f64) -> Option<clip.Original> needs { 
 
 priv fn ticks(seconds: f64) -> i64 { (seconds * 10_000_000.0).to_i64() }
 
-/// Saves the part of `path` from `from` to `to` seconds as a smaller copy beside it, as `plan` says, and
-/// under `limit` megabytes if that is not 0. `going` hears how far it is, from 0 to 1, and says
-/// whether to go on.
-pub fn shrink(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, going: |f64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError } {
-    try { shrink_file(path, from, to, plan, limit, going)? } catch {
+/// Saves the part of `path` from `from` to `to` seconds as a smaller copy in `folder`, for the
+/// clipboard, as `plan` says, and under `limit` megabytes if that is not 0. `going` hears how far it
+/// is, from 0 to 1, and says whether to go on.
+pub fn shrink(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, folder: str, going: |f64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError } {
+    try { shrink_file(path, from, to, plan, limit, folder, going)? } catch {
         ShrinkError { why } => fail ShrinkError { why }
         clip.BadMovie { why } => fail ShrinkError { why: "This file cannot be made smaller: ${why}" }
         win.Error { what, hr } => fail ShrinkError { why: "Could not ${win.Error { what, hr }.text()}" }
@@ -42,14 +42,11 @@ pub fn shrink(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, going:
     }
 }
 
-priv fn shrink_file(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, going: |f64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError, clip.BadMovie, win.Error, std.sys.IoError } {
+priv fn shrink_file(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, folder: str, going: |f64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError, clip.BadMovie, win.Error, std.sys.IoError } {
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let whole = clip.parse(read_moov(source)?)?
-    let base = path[0..path.len() - 4].clone()
-    let new = "${base} small.mp4"
-    let n: u64 = 2
-    while std.sys.Fs.exists(new)? { new = "${base} small ${n}.mp4"; n += 1 }
+    let new = copy_place(path, folder)?
     let part = "${new}.part"
     let pictures = "${new}.video.part"
     let made = try {

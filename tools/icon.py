@@ -79,6 +79,17 @@ def key(text):
 
 for name, text in (("clip10", "10s"), ("clip30", "30s"), ("clip60", "1m"), ("clip120", "2m")):
     both(key(text), name, 72)
+
+def any_length():
+    """The vial for a length the user chooses, which the plugin writes on it as its title. The shade
+    is where the title goes."""
+    im = vial()
+    shade = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(shade).rounded_rectangle((150, 700, 874, 960), 130, fill=(0, 0, 0, 230))
+    im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(40)))
+    return im
+
+both(any_length(), "clipany", 72)
 both(lit(LENS.crop((52, 90, 932, 970)), 1.9), "screenshot", 72)
 
 def record(on):

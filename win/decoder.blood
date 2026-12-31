@@ -9,7 +9,6 @@ pub struct Decoder { reader: u64, manager: u64, scratch: u64 }
 pub struct Decoded { sample: u64, pub texture: u64, pub slice: u32, pub at: i64 }
 
 priv const FIRST_VIDEO: u64 = 0xffff_fffc
-priv const ALL_STREAMS: u64 = 0xffff_fffe
 priv const END_OF_STREAM: u32 = 2
 
 pub fn Decoder.open(gpu: Gpu, path: str) -> Decoder needs { Os, std.Unsafe } fails { Error } {

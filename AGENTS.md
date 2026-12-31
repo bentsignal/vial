@@ -17,7 +17,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Recording never stutters: not while a clip is saved, not in a game that uses the whole computer. The
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
-- A press is answered with a sound at once, before anything is saved.
+- A press is answered with a sound at once, before anything is saved: Vial's own, or one the user picked in Settings,
+  which the window makes into a short WAV that starts at once (`clip/chime.blood`, `win/chime.blood`).
 - Vial's own sounds are not in clips (`Echo` in `win/audio.blood`).
 - Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
   `Listener` makes up for it. Try at 30 % volume too.
@@ -26,8 +27,10 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Quality follows the display: High records at its own size, and the bitrate is worked out from the
-  size, frame rate and format (`Settings.video`). H.264 stays the default, because everything plays it;
-  HEVC and AV1 are offered only when the graphics card can encode them (`win.encodable`).
+  size, frame rate and format (`Settings.video`). Calm pictures take less: the encoder may not go finer
+  than `FINEST` (`win/encoder.blood`), past what anyone can see. H.264 stays the default, because
+  everything plays it; HEVC and AV1 are offered only when the graphics card can encode them
+  (`win.encodable`).
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - Deleting asks first and goes to the recycle bin.
 - What Vial does by itself asks the first time, with one click to stop it, and a no is kept for good: opening
@@ -69,9 +72,12 @@ A recording from start to stop follows the ring to the disk (`recorder/tape.bloo
 as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Vial was killed. Unlike a clip's, its `moov` is last.
 
-"Smaller copy" on a clip's page saves a copy beside it to send where files may only be so large: under a
-size, at a resolution and frame rate the user picks, showing what it will come to before it is made
-(`clip/shrink.blood`). The picture is decoded and encoded again on the graphics card, as H.264 so that
+Resting on a clip's Copy button shows a card with how large the clip is, and "Export as a smaller copy",
+which puts a copy on the clipboard to send where files may only be so large: under a size, at a resolution
+and frame rate the user picks, showing what it will come to before it is made (`clip/shrink.blood`). Like
+a trimmed part, it waits in the folder of copies, and the clip stays as it is. The card stands on the
+button, so the pointer goes up to it without leaving them (`copy_card`). The picture is decoded and
+encoded again on the graphics card, as H.264 so that
 everything plays it; the sound and the marks are copied as they are (`library/shrink.blood`). A copy is
 never over its limit: one that comes out too large is made again, smaller. It is made at most six times as
 fast as it plays, so that the recording, which shares the card's encoder, never waits for it.

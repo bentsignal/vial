@@ -39,7 +39,7 @@ priv fn Input.close(mut i: Input) needs { win.Os, std.Unsafe } {
 
 /// Records with the current settings until they change, it is time to quit, or something fails.
 priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
-    let (settings, version) = s.control.with { mut c => (c.settings.clone(), c.version) }
+    let (settings, version, held) = s.control.with { mut c => (c.settings.clone(), c.version, c.held()) }
     let gpu = win.Gpu.open()?
     defer gpu.close()
     s.control.with { mut c => c.gpu = .Some(gpu) }
@@ -62,7 +62,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     }
     defer encoder.close()
     let codec = encoder.codec
-    s.ring.with { mut r => r.reset(clip.Format { width: w, height: h, codec }, settings.seconds.to_i64() * clip.SECOND) }
+    s.ring.with { mut r => r.reset(clip.Format { width: w, height: h, codec }, held.to_i64() * clip.SECOND) }
     s.page.set(.Width, w.to_u64())
     s.page.set(.Height, h.to_u64())
 
@@ -98,7 +98,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
             if at - looked >= LOOK {
                 looked = at
-                let (again, stop) = s.control.with { mut c => (c.version != version, c.quit) }
+                let (again, stop, held) = s.control.with { mut c => (c.version != version, c.quit, c.held()) }
                 if again || stop { break }
                 let front = win.Api.foreground_window()
                 // Windows change size and title, so look again now and then even at the same one.
@@ -120,7 +120,8 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     // A window can vanish between being seen and being captured: try again soon.
                     input = try { .Some(Input { source: win.Source.open(gpu, want, plan.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                 }
-                let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes()) }
+                // How far back follows the hotkeys without starting over: a longer window fills from now.
+                let _ = s.ring.try_with { mut r => r.window = held.to_i64() * clip.SECOND; s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes()) }
                 s.page.set(.Frames, frames)
             }
 

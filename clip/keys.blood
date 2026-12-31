@@ -88,3 +88,6 @@ test "a hotkey works while running and crouching" {
     assert Hotkey { key: 0x75, with: ALT }.also() == [ALT | CTRL, ALT | SHIFT, ALT | CTRL | SHIFT]
     assert Hotkey { key: 0x75, with: CTRL }.also() == [CTRL | SHIFT]
 }
+
+/// The longest clip a hotkey or a key of the Stream Deck may ask for.
+pub const LONGEST_CLIP: u32 = 600
