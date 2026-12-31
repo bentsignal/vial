@@ -6,6 +6,10 @@ pub enum Job {
     Scan { folder: str }
     View { path: str }
     Trim { path: str, from: f64, to: f64 }
+    /// Makes a smaller copy of the part from `from` to `to` for the clipboard, under `limit` megabytes
+    /// if that is not 0.
+    /// It goes on while `Inbox.going` is its `id`.
+    Shrink { path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, id: u64 }
     /// Puts that part in a file of its own for the clipboard.
     CopyCut { path: str, from: f64, to: f64 }
     /// Look for an update; `asked` when the user wants to hear the answer.
@@ -24,6 +28,9 @@ pub enum Done {
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
     Trimmed { path: str }
+    /// The smaller copy, and how large it is.
+    Shrunk { path: str, bytes: u64 }
+    NotShrunk { why: str }
     /// The part of a clip to copy is ready to go on the clipboard.
     CutReady { path: str }
     Checked { release: Option<Release>, asked: bool }
@@ -39,6 +46,8 @@ pub enum Done {
 
 pub struct Inbox {
     pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
+    /// How far a smaller copy is, in thousandths, and the one that is wanted: another stops.
+    pub shrunk: u64 = 0, pub going: u64 = 0
     /// The files whose thumbnails are missing, most wanted first, and those being made.
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
@@ -138,6 +147,12 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
         .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .Shrink { path, from, to, plan, limit, id } => try {
+            if !along(d, id, 0.0) { return .NotShrunk("Stopped") }
+            let made = shrink(path, from, to, plan, limit, copies_folder(), { f => along(d, id, f) })?
+            let bytes = try { std.sys.Fs.stat(made)?.len } catch { std.sys.IoError { .. } => 0 }
+            Done.Shrunk { path: made, bytes }
+        } catch { ShrinkError { why } => .NotShrunk(why) }
         .CopyCut { path, from, to } => try { Done.CutReady(copy_cut(path, from, to, copies_folder())?) } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
@@ -161,6 +176,13 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
     }
 }
 
+/// Records how far a smaller copy is. False when it is time to stop.
+priv fn along(d: Desk, id: u64, f: f64) -> bool {
+    d.inbox.with { mut i =>
+        if i.going == id { i.shrunk = (std.num.clamp(f, 0.0, 1.0) * 1000.0).to_u64() }
+        i.going == id && !i.quit
+    }
+}
 /// A sound fit to answer a press, of the file at `from`, in a folder of its own: the recorder reads it
 /// again only when its name is new.
 priv fn make_sound(which: u64, from: str) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {

@@ -72,6 +72,17 @@ A recording from start to stop follows the ring to the disk (`recorder/tape.bloo
 as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Vial was killed. Unlike a clip's, its `moov` is last.
 
+Copy is the button in blood on a clip's page, because sharing is what most open a clip for. Resting on it
+shows at once a card with the clip's size and "Copy a smaller version", which puts a copy on the clipboard
+to send where files may only be so large: under a size, at a resolution and frame rate the user picks,
+showing what it will come to before it is made (`clip/shrink.blood`). The question stays while it is made,
+with how far it is, and Stop. Like a trimmed part, it waits in the folder of copies, and the clip stays as it
+is. The card stands on the button, so the pointer goes up to it without leaving them (`copy_card`). The
+picture is decoded and encoded again on the graphics card, as H.264 so that
+everything plays it; the sound and the marks are copied as they are (`library/shrink.blood`). A copy is
+never over its limit: one that comes out too large is made again, smaller. It is made at most six times as
+fast as it plays, so that the recording, which shares the card's encoder, never waits for it.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.
   Without the second step the program has a console and no icon.

@@ -20,7 +20,8 @@ namespace library
 }
 
 /// Buttons whose names alone could be mistaken for each other.
-@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable }
+/// `Send` is the Copy button of a clip: its card says how large the clip is, and has a smaller copy.
+@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable, Send }
 
 /// The header above the list.
 priv const TOP: f32 = 60.0
