@@ -46,9 +46,11 @@ priv fn shrink_file(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, 
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let whole = clip.parse(read_moov(source)?)?
-    let new = copy_place(path, folder)?
-    let part = "${new}.part"
-    let pictures = "${new}.video.part"
+    // Made apart, so that what is on the clipboard stays until there is something in its place.
+    let making = "${folder}\\making"
+    std.sys.Fs.make_dir_all(making)?
+    let part = "${making}\\copy.part"
+    let pictures = "${making}\\video.part"
     let made = try {
         Result<str, ShrinkError>.Ok(make(source, whole, path, ticks(from), ticks(to), plan, limit, part, pictures, going)?)
     } catch {
@@ -59,7 +61,7 @@ priv fn shrink_file(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, 
     }
     remove_quietly(pictures)
     match move made {
-        .Ok(_) => { std.sys.Fs.rename(part, new)?; new }
+        .Ok(_) => { let new = copy_place(path, folder)?; std.sys.Fs.rename(part, new)?; new }
         .Err(e) => { remove_quietly(part); fail e }
     }
 }

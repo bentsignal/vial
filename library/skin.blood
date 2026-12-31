@@ -144,7 +144,11 @@ pub const BUTTON_H: f32 = 32.0
 pub fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, move msg: Msg) {
-    let w = v.measure_text(label, button_font()) + 28.0
+    sized_button(mut v, key, label, kind, v.measure_text(label, button_font()) + 28.0, msg)
+}
+
+/// A button `w` wide, as one whose words change, so that it does not.
+pub fn sized_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
         let hit = v.style(ui.Style {
@@ -153,6 +157,23 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, move msg: M
             ..if kind == .Blood { over_blood(8.0) } else if kind == .Off { glass(8.0) } else { key_glass(8.0) }
         })
         v.button_box("hit", label, .Fill, .Fill, hit, msg)
+    }
+}
+
+/// A bar in the place of a button, filling with blood as what it stands for gets on: `f` from 0 to 1.
+/// Only the number changes, in a place of its own, so that nothing moves.
+pub fn progress(mut v: ui.View<Msg>, key: str, label: str, f: f32, w: f32) {
+    let n = "${(std.num.clamp(f, 0.0, 1.0) * 100.0).to_u64()}%"
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H), style: v.style(glass(8.0)) }) { mut v =>
+        v.decorative()
+        let fill = w * std.num.clamp(f, 0.0, 1.0)
+        if fill >= 16.0 { blood(mut v, "blood", fill, BUTTON_H, 8.0, 0.0) }
+        v.row("words", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.text("label", label, v.style(ui.Style { font: button_font(), color: .Some(look().text) }))
+            v.row("n", ui.Box { w: .Fixed(v.measure_text("100%", button_font())), justify: .End }) { mut v =>
+                v.text("n", n, v.style(ui.Style { font: button_font(), color: .Some(look().text) }))
+            }
+        }
     }
 }
 

@@ -219,10 +219,12 @@ pub struct State {
     pub filtering: bool = false
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
-    /// The smaller copy that is being chosen, the clip one is being made of, and how far that is, in thousandths.
+    /// The smaller copy that is being chosen, the clip one is being made of, how far that is, in
+    /// thousandths, and the number of the last one asked for. It is chosen and made in the same question.
     pub shrink: Option<Shrinking> = .None
     pub making: str = ""
     pub made: u64 = 0
+    pub shrinks: u64 = 0
     pub settings: clip.Settings
     /// The formats the graphics card can record in, H.264 first.
     pub codecs: Vec<clip.Codec> = [.H264]
@@ -515,18 +517,24 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .ShrinkLines(lines) => s.choose_shrink({ mut c => c.lines = lines })
         .ShrinkFps(fps) => s.choose_shrink({ mut c => c.fps = fps })
         .ShrinkQuality(v) => s.choose_shrink({ mut c => c.quality = v })
-        .ShrinkCancel => s.shrink = .None
+        // Stops the copy that is being made, too.
+        .ShrinkCancel => {
+            s.shrink = .None
+            if s.making.len() > 0 { s.making = ""; d.inbox.with { mut i => i.going = 0 } }
+        }
         .ShrinkNow => {
             let .Some(k) = s.shrink else { return }
             let plan = k.original.plan(k.choice)
             if !plan.fits || s.making.len() > 0 { return }
             s.settings.shrink = k.choice
             s.save_settings()
-            d.add(.Shrink { path: k.path.clone(), from: k.from, to: k.to, plan, limit: k.choice.limit })
+            s.shrinks += 1
+            let id = s.shrinks
+            d.inbox.with { mut i => i.going = id; i.shrunk = 0 }
+            d.add(.Shrink { path: k.path.clone(), from: k.from, to: k.to, plan, limit: k.choice.limit, id })
             s.waiting += 1
             s.making = k.path.clone()
             s.made = 0
-            s.shrink = .None
         }
         .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
         // The field takes them when it is drawn: `main` does it.
@@ -653,6 +661,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
 }
 
 priv fn State.choose_shrink(mut s: State, f: |mut clip.Shrink| -> ()) {
+    // What is being made stays what was chosen.
+    if s.making.len() > 0 { return }
     if std.mem.take(mut s.shrink) is .Some(k) {
         let m = move k
         f(mut m.choice)
@@ -844,8 +854,10 @@ pub fn State.patience(s: State) -> u64 {
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
 }
 
-/// How long the pointer rests on a button before its words show.
+/// How long the pointer rests on a button before its words show. The card of a clip's Copy button
+/// shows sooner, because it has something to press, yet not as the pointer only goes past.
 priv const TIP_WAIT: i64 = clip.SECOND * 3 / 5
+priv const CARD_WAIT: i64 = clip.SECOND * 3 / 20
 
 priv fn State.tip_waits(s: State) -> bool { s.tip_on != .Nothing && s.tip == .Nothing && !s.tip_pressed }
 
@@ -857,7 +869,7 @@ priv fn State.tips(mut s: State) needs { win.Os, std.sys.Fs } {
         s.tip_since = s.now
         s.tip_pressed = false
         if s.tip != .Nothing { s.tip = .Nothing; s.dirty = true }
-    } else if s.tip_waits() && s.now - s.tip_since > TIP_WAIT {
+    } else if s.tip_waits() && s.now - s.tip_since > if on == .Send { CARD_WAIT } else { TIP_WAIT } {
         s.tip = on
         if on == .Send { if s.open is .Some(o) { s.tip_bytes = if o.cut() { cut_bytes(o.item.path, o.from, o.to) } else { o.item.bytes } } }
         let (x, y) = pointer(s.window)
@@ -989,9 +1001,11 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.say(if win.copy_files([path], []) { "Copied the trimmed part" } else { "Windows would not let the clipboard go. Try again." })
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
-        .Shrunk { path, bytes } => {
+        // Not one that was stopped.
+        .Shrunk { path, bytes } => if s.making.len() > 0 {
             s.making = ""
-            s.say(if win.copy_files([path], []) { "Copied a smaller copy, ${size_name(bytes)}" } else { "Windows would not let the clipboard go. Try again." })
+            s.shrink = .None
+            s.say(if win.copy_files([path], []) { "Copied, ${size_name(bytes)}. Paste it anywhere." } else { "Windows would not let the clipboard go. Try again." })
         }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Vial is up to date" }) }
@@ -1011,7 +1025,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }
-        .NotShrunk(why) => { s.making = ""; s.say(why) }
+        .NotShrunk(why) => if s.making.len() > 0 { s.making = ""; s.shrink = .None; s.say(why) }
         .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false; o.copying = false }); s.say(why) }
     }
 }
