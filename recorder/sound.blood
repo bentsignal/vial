@@ -67,12 +67,13 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, device, gain, clean, stop) = s.control.with { mut c => (c.settings.sound, c.settings.microphone, c.settings.microphone_id.clone(), c.settings.voice_gain(), c.settings.noise_suppression, c.quit) }
+                let (sound, mic, device, gain, clean, strength, stop) = s.control.with { mut c => (c.settings.sound, c.settings.microphone, c.settings.microphone_id.clone(), c.settings.voice_gain(), c.settings.noise_suppression, c.settings.noise_suppression_strength, c.quit) }
                 if stop { break }
                 output.check(sound, "")
                 microphone.check(mic, device)
                 microphone.voice.gain = gain
                 microphone.voice.clean = clean
+                microphone.voice.strength = strength.to_f32() / 100.0
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             output.drain(mut mix)

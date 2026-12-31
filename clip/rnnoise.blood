@@ -127,9 +127,11 @@ pub struct Denoiser {
     hp: Vec<f32>
     lastg: Vec<f32>
     recall: Recall
-    /// The frame before, which is what comes out: the pitch filter needs one frame to look at.
-    dxr: Vec<f32>, dxi: Vec<f32>, dpr: Vec<f32>, dpi: Vec<f32>
-    dex: Vec<f32>, dep: Vec<f32>, dexp: Vec<f32>
+    /// How much of what RNNoise would take out is taken out, as a power of its gains: 1 is all of it,
+    /// 0.5 half as many decibels.
+    pub strength: f32 = 1.0
+    /// The frame before, which is what comes out, and its energy in each band.
+    dxr: Vec<f32>, dxi: Vec<f32>, dex: Vec<f32>
     /// Room to work in.
     xr: Vec<f32>, xi: Vec<f32>, pr: Vec<f32>, pi: Vec<f32>, ex: Vec<f32>, ep: Vec<f32>, exp: Vec<f32>
     features: Vec<f32>, gains: Vec<f32>, wr: Vec<f32>, wi: Vec<f32>
@@ -140,7 +142,7 @@ priv fn floats0(n: u64) -> Vec<f32> { Vec.filled(n, 0.0f32) }
 pub fn Denoiser.new() -> Denoiser {
     Denoiser {
         tables: Tables.new(), analysis: floats0(DENOISE_FRAME), synthesis: floats0(DENOISE_FRAME), pitch_buf: floats0(PITCH_BUF), hp: floats0(2), lastg: floats0(BANDS32)
-        recall: fresh_recall(), dxr: floats0(FREQS), dxi: floats0(FREQS), dpr: floats0(FREQS), dpi: floats0(FREQS), dex: floats0(BANDS32), dep: floats0(BANDS32), dexp: floats0(BANDS32)
+        recall: fresh_recall(), dxr: floats0(FREQS), dxi: floats0(FREQS), dex: floats0(BANDS32)
         xr: floats0(FREQS), xi: floats0(FREQS), pr: floats0(FREQS), pi: floats0(FREQS), ex: floats0(BANDS32), ep: floats0(BANDS32), exp: floats0(BANDS32)
         features: floats0(FEATURES), gains: floats0(BANDS32), wr: floats0(WINDOW), wi: floats0(WINDOW)
     }
@@ -161,18 +163,22 @@ pub fn Denoiser.frame(mut d: Denoiser, mut net: Net, input: [f32], mut out: Vec<
     let voice: f32 = 0.0
     if !d.features_of(x) {
         voice = net_hear(mut net, mut d.recall, d.features, mut d.gains)
-        d.pitch_filter()
+        // RNNoise's pitch filter, which puts harmonics back from a period before, is left out: it
+        // changes a clean voice more than the gains do, and takes out no more noise.
         for i in 0..BANDS32 {
             // At most this much quieter each frame, as sound dies away in a room.
             d.gains[i] = std.f32.max(d.gains[i], 0.6 * d.lastg[i])
             d.lastg[i] = std.f32.min(1.0, d.gains[i] * (d.dex[i] + 1e-3) / (d.ex[i] + 1e-3))
+            if d.strength < 1.0 {
+                d.gains[i] = if d.gains[i] <= 0.0 { 0.0 } else { std.f32.exp(d.strength * std.f32.ln(d.gains[i])) }
+            }
         }
         let gf = interpolate(d.gains)
         for i in 0..FREQS { d.dxr[i] *= gf[i]; d.dxi[i] *= gf[i] }
     }
     d.synthesize(mut out)
-    for i in 0..FREQS { d.dxr[i] = d.xr[i]; d.dxi[i] = d.xi[i]; d.dpr[i] = d.pr[i]; d.dpi[i] = d.pi[i] }
-    for i in 0..BANDS32 { d.dex[i] = d.ex[i]; d.dep[i] = d.ep[i]; d.dexp[i] = d.exp[i] }
+    for i in 0..FREQS { d.dxr[i] = d.xr[i]; d.dxi[i] = d.xi[i] }
+    for i in 0..BANDS32 { d.dex[i] = d.ex[i] }
     voice
 }
 
@@ -264,27 +270,6 @@ priv fn Denoiser.dct(d: Denoiser, x: [f32]) -> Vec<f32> {
         out.push(sum * k)
     }
     out
-}
-
-/// Brings back the voice's harmonics that the gains took out with the noise, from the frame a pitch
-/// period before, as much as that frame is like this one.
-priv fn Denoiser.pitch_filter(mut d: Denoiser) {
-    let r: Vec<f32> = Vec.with_capacity(BANDS32)
-    for i in 0..BANDS32 {
-        let e = d.dexp[i]
-        let g = d.gains[i]
-        let v = if e > g { 1.0f32 } else { e * e * (1.0 - g * g) / (0.001 + g * g * (1.0 - e * e)) }
-        let v = std.f64.sqrt(std.f32.min(1.0, std.f32.max(0.0, v)).to_f64()).to_f32()
-        r.push(v * std.f64.sqrt((d.dex[i] / (1e-8 + d.dep[i])).to_f64()).to_f32())
-    }
-    let rf = interpolate(r)
-    for i in 0..FREQS { d.dxr[i] += rf[i] * d.dpr[i]; d.dxi[i] += rf[i] * d.dpi[i] }
-    let now: Vec<f32> = Vec.filled(BANDS32, 0.0f32)
-    band_energy(d.dxr, d.dxi, d.dxr, d.dxi, mut now)
-    let norm: Vec<f32> = Vec.with_capacity(BANDS32)
-    for i in 0..BANDS32 { norm.push(std.f64.sqrt((d.dex[i] / (1e-8 + now[i])).to_f64()).to_f32()) }
-    let nf = interpolate(norm)
-    for i in 0..FREQS { d.dxr[i] *= nf[i]; d.dxi[i] *= nf[i] }
 }
 
 /// What two spectra have in common in each band, or one's energy when both are the same; bands overlap
@@ -541,9 +526,18 @@ test "the transform of any size agrees with the sum it stands for" {
 
 test "it hears what RNNoise itself hears" {
     // Steady noise and clicks of keys, as in the tests of `Voice`; RNNoise's C code, with its 8-bit
-    // weights, makes of frames 100 to 300 a mean voice of 0.2914 and sound of 4.088 from 315.97.
+    // weights and without its pitch filter, makes of frames 100 to 300 a mean voice of 0.2925 and sound
+    // of 4.273 from 315.97, or 23.33 with half the strength.
+    for (strength, heard) in [(1.0f32, 4.273f32), (0.5, 23.33)] {
+        let (voice, rms) = denoised(strength)
+        assert std.f32.abs(voice - 0.2925) < 0.01 && std.f32.abs(rms - heard) < heard * 0.03
+    }
+}
+
+priv fn denoised(strength: f32) -> (f32, f32) {
     let net = Net.load()
     let d = Denoiser.new()
+    d.strength = strength
     let a: u32 = 1
     let frame: Vec<f32> = []
     let out: Vec<f32> = Vec.filled(DENOISE_FRAME, 0.0f32)
@@ -565,5 +559,5 @@ test "it hears what RNNoise itself hears" {
     }
     let voice = voice / 200.0
     let rms = std.f32.sqrt(sum / (200 * DENOISE_FRAME).to_f32())
-    assert std.f32.abs(voice - 0.2914) < 0.01 && std.f32.abs(rms - 4.088) < 0.1
+    (voice, rms)
 }

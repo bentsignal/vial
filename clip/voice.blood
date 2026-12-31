@@ -7,6 +7,8 @@ pub struct Voice {
     /// How loud, as a factor, and whether the noise is taken out.
     pub gain: f32 = 1.0
     pub clean: bool = false
+    /// How much of the noise is taken out, from 0 to 1 (`Denoiser.strength`).
+    pub strength: f32 = 1.0
     /// The gain now, which follows `gain` so that a change does not click.
     level: f32 = 1.0
     /// The clock's sample after the last one heard, or -1 before the first.
@@ -32,6 +34,7 @@ pub fn Voice.feed(mut v: Voice, at: i64, move sound: Vec<f32>) -> (i64, Vec<f32>
     if jumped || v.cleaner.is_none() { v.cleaner = .Some(Cleaner.new(at)) }
     let .Some(c) = std.mem.take(mut v.cleaner) else { return (at, []) }
     let cleaner = move c
+    cleaner.denoiser.strength = v.strength
     let .Some(n) = std.mem.take(mut v.net) else { return (at, []) }
     let net = move n
     let (from, out) = cleaner.feed(mut net, sound)
@@ -68,8 +71,8 @@ priv fn Cleaner.new(at: i64) -> Cleaner {
 
 /// Hears stereo and gives back the cleaned stereo of the frames it has finished, from where they start.
 priv fn Cleaner.feed(mut c: Cleaner, mut net: Net, sound: [f32]) -> (i64, Vec<f32>) {
-    // What comes out lags two frames behind what goes in: one the pitch filter looks back at, and one
-    // the windows overlap by.
+    // What comes out lags two frames behind what goes in: one the network hears ahead of the gains it
+    // gives, and one the windows overlap by.
     let from = c.start - (2 * DENOISE_FRAME).to_i64()
     let done: Vec<f32> = Vec.with_capacity(sound.len() + DENOISE_FRAME * 2)
     for i in 0..sound.len() / 2 {

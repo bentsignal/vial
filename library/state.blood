@@ -8,7 +8,7 @@ namespace library
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
-    Sound, Microphone, MicrophoneVolume { v: u32 }, NoiseSuppression, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
+    Sound, Microphone, MicrophoneVolume { v: u32 }, NoiseSuppression, NoiseStrength { v: u32 }, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -480,6 +480,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Microphone => s.settings.microphone = !s.settings.microphone
                 .MicrophoneVolume(v) => { s.settings.microphone_volume = v; s.settle_soon(.None); return }
                 .NoiseSuppression => s.settings.noise_suppression = !s.settings.noise_suppression
+                .NoiseStrength(v) => { s.settings.noise_suppression_strength = v; s.settle_soon(.None); return }
                 .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
                 .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
                 .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(.Some(0)); return }
