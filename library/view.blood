@@ -435,8 +435,11 @@ priv fn header(s: State, mut v: ui.View<Msg>) -> Tip {
         if s.open.is_some() && good { if r.taping.is_some() { record_button(s, mut v) }; update_button(s, mut v); return }
         // Settings have no need of the good news.
         if s.page == .Settings && good && r.taping.is_none() { update_button(s, mut v); return }
-        let says = if !r.running { "Vial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
-        v.text("status", says, v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text })))
+        if good && r.text.len() > 0 { status(r.taping.is_some(), r.text, mut v) }
+        else {
+            let says = if !r.running { "Vial is off" } else if r.failed { r.text.clone() } else { "Starting" }
+            v.text("status", says, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        }
         if !r.running { button(mut v, "start", "Start Vial", .Blood, .Start) }
         if s.page == .Clips { v.space(); if s.all.len() > 0 { search(s, mut v) } }
         update_button(s, mut v)
@@ -444,6 +447,21 @@ priv fn header(s: State, mut v: ui.View<Msg>) -> Tip {
         if s.page == .Clips { button(mut v, "settings", "Settings", .Glass, .Go(.Settings)) }
     }
     tip
+}
+
+/// What is clipped, set apart from what is said of it: `Ready to clip` and, in a groove of its own, a drop of
+/// blood and the source.
+priv fn status(taping: bool, source: str, mut v: ui.View<Msg>) {
+    let t = look()
+    v.row("status", ui.Box { w: .Hug, h: .Fixed(BUTTON_H), align: .Center, gap: 9.0 }) { mut v =>
+        v.text("says", if taping { "Recording" } else { "Ready to clip" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.muted)))
+        v.row("source", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 8.0, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..groove(7.0) }) }) { mut v =>
+            v.stack("drop", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0) }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 7.0, 7.0), radius: 3.5, fill: t.accent })
+            }
+            v.text("name", source, v.style(text_style(13.5, ui.FACE_SEMIBOLD, t.text)))
+        }
+    }
 }
 
 /// How far a clip's name is from the edge of its box.
