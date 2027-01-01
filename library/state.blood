@@ -31,9 +31,10 @@ pub enum Msg {
     Play
     /// The bar was pressed here, as a part of the clip.
     Seek { at: f32 }
-    /// It is dragged here, or let go. Only a new place is gone to: going again to where the needle was
-    /// put would take it back by as long as the button was held.
+    /// It is dragged here. Only a new place is gone to.
     Scrub { at: f32 }
+    /// It is let go here, and plays on from there if it was playing.
+    Let { at: f32 }
     /// Plays from this second.
     Jump { at: f32 }
     /// How loud clips play here, in percent.
@@ -143,6 +144,9 @@ pub struct Opened {
     pub held: f32 = 0.0
     /// Where on the bar it was last pressed or dragged to.
     pub sought: f32 = -1.0
+    /// While the bar is held: the clip stands still, so that it is not heard in pieces, but still shows
+    /// that it is playing.
+    pub scrubbing: bool = false
     pub from: f64 = 0.0
     pub to: f64
     pub broken: bool = false
@@ -475,7 +479,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
-        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Scrub { .. } | .Let { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
@@ -1128,7 +1132,7 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
         if !p.ready() { return false }
         // Media Foundation measures the file itself; trust it over nothing.
         if o.to <= 0.0 { o.to = p.length() - o.lead; o.item.seconds = o.to }
-        if o.playing {
+        if o.playing && !o.scrubbing {
             let at = std.num.max(p.at() - o.lead, 0.0)
             // The player's clock steps back a little when the sound starts. The needle waits for it.
             if at > o.at || o.at - at > 0.3 { o.at = at }
@@ -1147,7 +1151,7 @@ priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHos
     let new = false
     s.with_open { mut o =>
         if o.player is .Some(p) {
-            if p.picture(mut px, !o.playing) {
+            if p.picture(mut px, !o.playing || o.scrubbing) {
                 new = true
                 let w = p.w.to_u64()
                 let h = p.h.to_u64()
@@ -1172,8 +1176,9 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         let goto: Option<f64> = .None
         match msg {
             .Play => o.playing = !o.playing
-            .Seek(at) => { o.sought = at; goto = .Some(at.to_f64() * length) }
+            .Seek(at) => { o.sought = at; o.scrubbing = true; goto = .Some(at.to_f64() * length) }
             .Scrub(at) => if at != o.sought { o.sought = at; goto = .Some(at.to_f64() * length) }
+            .Let(at) => { o.scrubbing = false; if at != o.sought { o.sought = at; goto = .Some(at.to_f64() * length) } }
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
             .Nudge(by) => goto = .Some(o.at + by.to_f64())
             .Hold(by) => o.held = by
@@ -1187,7 +1192,7 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length) }
         if o.player is .Some(p) {
             if goto.is_some() { p.seek(o.at + o.lead) }
-            p.play(o.playing)
+            p.play(o.playing && !o.scrubbing)
         }
         whole = length
         cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to })
