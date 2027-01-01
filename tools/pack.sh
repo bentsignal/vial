@@ -27,6 +27,7 @@ build streamdeck "$work/plugin/VialDeck.exe" "Vial for Stream Deck"
 runtime=("/c/Program Files (x86)/Microsoft Visual Studio/"*/*/VC/Redist/MSVC/*/x64/*CRT/vcruntime140.dll)
 cp -- "${runtime[-1]}" "$work/app/"
 cp -- "${runtime[-1]}" "$work/plugin/"
+cp -- THIRD-PARTY-NOTICES.txt "$work/app/"
 sign "$work/plugin/VialDeck.exe"
 python tools/plugin.py "$work/plugin" "$version" "$work/app/Vial.streamDeckPlugin"
 

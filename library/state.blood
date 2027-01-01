@@ -3,18 +3,22 @@ namespace library
 
 @derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds }
 
+/// The tabs of the settings.
+@derive(Copy, Eq) pub enum Tab { General, Hotkeys, Recording, Sound, Games, About }
+
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
     Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
-    Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
+    Sound, Microphone, MicrophoneVolume { v: u32 }, NoiseSuppression, NoiseStrength { v: u32 }, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
 
 pub enum Msg {
     Go { page: Page }
+    ToTab { tab: Tab }
     Open { index: u64 }
     /// Selects a clip, or stops selecting it.
     Toggle { index: u64 }
@@ -230,6 +234,11 @@ pub struct State {
     pub made: u64 = 0
     pub shrinks: u64 = 0
     pub settings: clip.Settings
+    /// The tab of the settings that is open.
+    pub tab: Tab = .General
+    /// How far the settings are scrolled, and how tall they were when last drawn.
+    pub settings_scroll: f32 = 0.0
+    pub settings_tall: f32 = 0.0
     /// The formats the graphics card can record in, H.264 first.
     pub codecs: Vec<clip.Codec> = [.H264]
     /// The volume that `Mute` goes back to.
@@ -460,23 +469,25 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.selected = []
             s.page = page
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.looked = 0 }
+            if page == .Settings { s.listen(); s.looked = 0; s.settings_scroll = 0.0 }
             if page == .Builds { s.look_for_builds(d) }
         }
+        .ToTab(tab) => { s.tab = tab; s.settings_scroll = 0.0 }
         .Toggle(index) => s.toggle(index)
         .SelectTo(index) => s.select_to(index)
         .SelectAll => { s.selected = []; for i in s.items { s.selected.push(i.path.clone()) } }
         .SelectNone => s.selected = []
         .CloseMenu => {}
         .Open(index) => if index < s.items.len() { s.open_item(d, s.items[index].clone()) }
-        .Scroll(by) => s.scroll = std.num.clamp(s.scroll + by, 0.0, s.seen.most)
+        // The settings scroll apart from the list of clips.
+        .Scroll(by) => { let at = std.num.clamp(s.scrolled() + by, 0.0, s.seen.most); s.scroll_to(at) }
         .Grab(y) => {
-            let (from, to) = s.seen.grip(s.scroll)
+            let (from, to) = s.seen.grip(s.scrolled())
             // Beside the grip: it comes to the pointer.
             s.held = if y >= from && y <= to { y - from } else { (to - from) / 2.0 }
-            s.scroll = s.seen.scroll_at(y - s.held)
+            s.scroll_to(s.seen.scroll_at(y - s.held))
         }
-        .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
+        .Drag(y) => s.scroll_to(s.seen.scroll_at(y - s.held))
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
         .Play | .Seek { .. } | .Scrub { .. } | .Let { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
@@ -577,6 +588,9 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Codec(v) => s.settings.set_codec(v)
                 .Sound => s.settings.sound = !s.settings.sound
                 .Microphone => s.settings.microphone = !s.settings.microphone
+                .MicrophoneVolume(v) => { s.settings.microphone_volume = v; s.settle_soon(.None); return }
+                .NoiseSuppression => s.settings.noise_suppression = !s.settings.noise_suppression
+                .NoiseStrength(v) => { s.settings.noise_suppression_strength = v; s.settle_soon(.None); return }
                 .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
                 .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
                 .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(.Some(0)); return }
@@ -1201,3 +1215,8 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true }
     }
 }
+
+/// How far what is on show is scrolled: the settings, or the list of clips.
+priv fn State.scrolled(s: State) -> f32 { if s.page == .Settings { s.settings_scroll } else { s.scroll } }
+
+priv fn State.scroll_to(mut s: State, at: f32) { if s.page == .Settings { s.settings_scroll = at } else { s.scroll = at } }

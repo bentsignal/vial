@@ -20,8 +20,9 @@ pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
     }
 }
 
-/// A device that is recorded while `wanted`, reopened when it changes or fails.
-priv struct Input_ { output: bool, listener: Option<win.Listener> = .None }
+/// A device that is recorded while `wanted`, reopened when it changes or fails. A microphone's
+/// sound goes through `voice`.
+priv struct Input_ { output: bool, listener: Option<win.Listener> = .None, voice: clip.Voice = clip.Voice {} }
 
 priv fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
     let id = if wanted { win.current_device(i.output, device) } else { "" }
@@ -34,7 +35,7 @@ priv fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, w
 priv fn Input_.drain(mut i: Input_, mut mix: win.Mix) needs { win.Os, std.Unsafe } {
     let failed = if std.mem.take(mut i.listener) is .Some(open) {
         let l = move open
-        let bad = try { l.drain(mut mix)?; false } catch { win.Error { .. } => true }
+        let bad = try { l.drain_through(mut mix, mut i.voice)?; false } catch { win.Error { .. } => true }
         i.listener = .Some(move l)
         bad
     } else { false }
@@ -66,10 +67,13 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, device, stop) = s.control.with { mut c => (c.settings.sound, c.settings.microphone, c.settings.microphone_id.clone(), c.quit) }
+                let (sound, mic, device, gain, clean, strength, stop) = s.control.with { mut c => (c.settings.sound, c.settings.microphone, c.settings.microphone_id.clone(), c.settings.voice_gain(), c.settings.noise_suppression, c.settings.noise_suppression_strength, c.quit) }
                 if stop { break }
                 output.check(sound, "")
                 microphone.check(mic, device)
+                microphone.voice.gain = gain
+                microphone.voice.clean = clean
+                microphone.voice.strength = strength.to_f32() / 100.0
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             output.drain(mut mix)

@@ -97,6 +97,10 @@ priv fn window(d: Desk, update: bool, raise: bool, open: str) -> u8 needs { win.
             if raise || open.len() > 0 { win.raise(hwnd) }
         }
         s.seen = seen
+        // The settings are as tall as they were drawn, which their scrolling needs.
+        if s.page == .Settings && !seen.content.is_none() {
+            if rect_of(mut r, seen.content) is .Some(at) { if at.h != s.settings_tall { s.settings_tall = at.h; s.dirty = true } }
+        }
         if seen.tip == .Send { if rect_of(mut r, copy_button()) is .Some(at) { s.anchor = at } }
         // The list's keys would take those the search needs.
         s.focus_on(focused(mut r))

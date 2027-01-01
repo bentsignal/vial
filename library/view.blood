@@ -19,7 +19,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
             match s.page {
                 .Clips => seen = grid(s, mut v)
                 .Clip => if s.open is .Some(o) { tip = tip.or(opened(s, o, mut v)) }
-                .Settings => settings(s, mut v)
+                .Settings => seen = settings(s, mut v)
                 .Builds => builds(s, mut v)
             }
         }
@@ -433,6 +433,8 @@ priv fn header(s: State, mut v: ui.View<Msg>) -> Tip {
         }
         // Next to a clip there is little room, and the good news can wait.
         if s.open.is_some() && good { if r.taping.is_some() { record_button(s, mut v) }; update_button(s, mut v); return }
+        // Settings have no need of the good news.
+        if s.page == .Settings && good && r.taping.is_none() { update_button(s, mut v); return }
         let says = if !r.running { "Vial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
         v.text("status", says, v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text })))
         if !r.running { button(mut v, "start", "Start Vial", .Blood, .Start) }
@@ -565,7 +567,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
                 if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
                 let volume = s.settings.player_volume
                 glyph_button(mut v, "mute", if volume > 0 { "Mute" } else { "Unmute" }, if volume == 0 { "\u{e74f}" } else if volume < 50 { "\u{e993}" } else { "\u{e767}" }, .Mute)
-                volume_bar(mut v, "volume", volume, 100.0, true, { n => .Volume(n) })
+                volume_bar(mut v, "volume", volume, 100, 100.0, true, { n => .Volume(n) })
                 if marked {
                     if room_w < 900.0 { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
                     else { button(mut v, "marks", "Markers", .Glass, .Filter) }
@@ -858,25 +860,112 @@ priv fn microphones(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+// ---- Settings ---------------------------------------------------------------------------------
+
+/// How wide the tabs are, and the page beside them.
+priv const TABS_W: f32 = 168.0
+priv const PAGE_W: f32 = 700.0
+
+priv fn tab_name(tab: Tab) -> str {
+    match tab { .General => "General", .Hotkeys => "Hotkeys", .Recording => "Recording", .Sound => "Sound", .Games => "Games", .About => "About" }
+}
+
+/// Tabs down the side, and the settings of the open one beside them, which scroll with the wheel
+/// anywhere on the page and with the bar at its edge.
+priv fn settings(s: State, mut v: ui.View<Msg>) -> Seen {
+    let seen = Seen { tall: std.num.max(v.height() - TOP, 1.0) }
+    seen.most = std.num.max(s.settings_tall - seen.tall, 0.0)
+    let scroll = std.num.min(s.settings_scroll, seen.most)
+    let side = std.num.max((v.width() - TABS_W - 40.0 - PAGE_W) / 2.0, EDGE)
+    v.stack("settings", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("page", ui.Box { h: .Fill, gap: 40.0, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 0.0 } }) { mut v =>
+            v.col("tabs", ui.Box { w: .Fixed(TABS_W), gap: 4.0, pad: ui.Insets { left: 0.0, top: 32.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for tab in [Tab.General, Tab.Hotkeys, Tab.Recording, Tab.Sound, Tab.Games, Tab.About] { tab_button(mut v, tab, s.tab == tab) }
+            }
+            v.list("view", ui.Box { h: .Fill }, ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - scroll, sticky: .None, count: 1 }) { mut v =>
+                v.col_at("content", 0, ui.Box { gap: 34.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 40.0 } }) { mut v =>
+                    seen.content = v.scope_id()
+                    match s.tab {
+                        .General => general_tab(s, mut v)
+                        .Hotkeys => hotkeys_tab(s, mut v)
+                        .Recording => recording_tab(s, mut v)
+                        .Sound => sound_tab(s, mut v)
+                        .Games => games_tab(s, mut v)
+                        .About => about_tab(s, mut v)
+                    }
+                }
+            }
+        }
+        if seen.most > 0.0 { bar(seen, scroll, mut v) }
+    }
+    v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
+    let none = ui.Mods {}
+    v.key(.PageUp, none, .Scroll(0.0 - seen.tall * 0.9))
+    v.key(.PageDown, none, .Scroll(seen.tall * 0.9))
+    v.key(.Escape, none, .Go(.Clips))
+    seen
+}
+
+/// A tab: the open one is glass, with a drop of blood at its edge.
+priv fn tab_button(mut v: ui.View<Msg>, tab: Tab, on: bool) {
+    let t = look()
+    let name = tab_name(tab)
+    v.stack(name, ui.Box { h: .Fixed(36.0) }) { mut v =>
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(if on { rgb(0xffffff, 1.0) } else { t.muted }), hover_color: .Some(rgb(0xffffff, 1.0))
+            pad: ui.Insets { left: 20.0, top: 9.0, right: 8.0, bottom: 9.0 }
+            ..if on { glass(8.0) } else { ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x2a1a1d, 1.0)) } }
+        })
+        v.button_box("hit", name, .Fill, .Fill, hit, .ToTab(tab))
+        if on {
+            v.row("drop", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.stack("blood", ui.Box { w: .Fixed(3.0), h: .Fixed(16.0) }) { mut v => halo(mut v, 3.0, 16.0, 1.5); blood(mut v, "blood", 3.0, 16.0, 1.5, 0.0) }
+            }
+        }
+    }
+}
+
 priv fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
     let t = look()
     let box_ = v.style(ui.Style { pad: ui.Insets.xy(2.0, 8.0), ..glass(14.0) })
-    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
         v.text("title", title, v.style(text_style(14.0, ui.FACE_SEMIBOLD, t.text)))
         v.col("box", ui.Box { style: box_ }) { mut v => body(mut v) }
         if note.len() > 0 { v.text("note", note, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
     }
 }
 
-/// A switch with the sound's volume beside it.
+/// Words, and what is chosen for them at the end of the line.
+priv fn line(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let t = look()
+    v.row(key, ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+        v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        body(mut v)
+    }
+}
+
+/// A percent on a slider at the end of a line.
+priv fn percent(mut v: ui.View<Msg>, key: str, title: str, now: u32, most: u32, on: bool, change: |u32| -> Change) {
+    let t = look()
+    let ink = if on { t.text } else { t.subtle }
+    v.row(key, ui.Box { align: .Center, h: .Fixed(44.0), gap: 10.0, pad: ROW }) { mut v =>
+        v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, ink)))
+        v.space()
+        volume_bar(mut v, "slider", now, most, 160.0, on, { n => .Set(change(n)) })
+        v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${now}%", v.style(text_style(12.5, ui.FACE_REGULAR, ink))) }
+    }
+}
+
+/// A switch with the sound's volume at the end of its line.
 priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u32, move toggle: Msg, change: |u32| -> Change) {
     let t = look()
-    let beside = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 76.0, bottom: 0.0 } })
-    v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
+    v.stack(key, ui.Box { h: .Fixed(44.0) }) { mut v =>
         switch(mut v, "switch", title, on, toggle)
-        v.row("volume", ui.Box { h: .Fill, align: .Center, gap: 10.0, style: beside }) { mut v =>
+        v.row("volume", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ROW }) { mut v =>
             v.space()
-            volume_bar(mut v, "slider", volume, 150.0, on, { n => .Set(change(n)) })
+            volume_bar(mut v, "slider", volume, 100, 160.0, on, { n => .Set(change(n)) })
             v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, if on { t.text } else { t.subtle }))) }
         }
     }
@@ -904,86 +993,105 @@ priv fn cut_short(text: str, most: u64) -> str {
     "${std.utf16.utf16_to_utf8_lossy(chars[0..most - 1])}\u{2026}"
 }
 
-priv fn deck_row(mut v: ui.View<Msg>) {
-    let t = look()
-    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v =>
-        v.text("title", "Vial buttons", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
-        v.space()
-        button(mut v, "install", "Add to Stream Deck", .Glass, .StreamDeck)
-    }
-}
-
-priv fn files_row(s: State, mut v: ui.View<Msg>) {
+/// Where clips go: its name under the words, and the buttons at the end of the line.
+priv fn folder_row(s: State, mut v: ui.View<Msg>) {
     let t = look()
     let c = s.settings
-    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
-        v.text("title", if c.folder.len() > 0 { c.folder.clone() } else if s.mine.is_some() { "Videos\\Vial Dev" } else { "Videos\\Vial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+    v.row("folder", ui.Box { align: .Center, h: .Fixed(60.0), gap: 8.0, pad: ROW }) { mut v =>
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("title", "Clips folder", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+            v.text("where", if c.folder.len() > 0 { c.folder.clone() } else if s.mine.is_some() { "Videos\\Vial Dev" } else { "Videos\\Vial" }, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
         v.space()
         button(mut v, "open", "Open", .Glass, .OpenFolder)
         button(mut v, "change", "Change", .Glass, .PickFolder)
     }
 }
 
-priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) {
-    let t = look()
-    v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
-        v.text("title", about, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
-        v.space()
-        if s.tries_builds() { button(mut v, "builds", "Pick a build", .Glass, .Go(.Builds)) }
-        if s.mine.is_none() { button(mut v, "check", "Check for updates", .Glass, .Check) }
+priv fn general_tab(s: State, mut v: ui.View<Msg>) {
+    let c = s.settings
+    section(mut v, "files", "Files", "") { mut v => folder_row(s, mut v) }
+    section(mut v, "windows", "Windows", "") { mut v =>
+        switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
+        switch(mut v, "notify", "Show a notification when you save something outside a game", c.notify, .Set(.Notify))
     }
 }
 
-priv fn settings(s: State, mut v: ui.View<Msg>) {
-    let t = look()
+priv fn hotkeys_tab(s: State, mut v: ui.View<Msg>) {
     let c = s.settings
-    let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
-    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
-    v.scroll("settings", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
-        let about = if s.mine is .Some(m) { "Vial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
-        section(mut v, "keys", "Hotkeys", "") { mut v =>
-            for k in 0..c.hotkeys.len() {
-                hotkey_row(s, k, mut v)
-                if own_length(s, k) { length_row(s, k, mut v) }
-            }
-            // The recorder asks Windows for at most 16.
-            if c.hotkeys.len() < 16 { v.row("add", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v => button(mut v, "add", "Add a hotkey", .Glass, .AddKey) } }
+    section(mut v, "keys", "Keyboard", "") { mut v =>
+        for k in 0..c.hotkeys.len() {
+            hotkey_row(s, k, mut v)
+            if own_length(s, k) { length_row(s, k, mut v) }
         }
-        section(mut v, "recording", "Recording", format_note(c)) { mut v =>
-            quality(s, mut v)
-            if s.displays > 1 {
-                let n = std.num.min(s.displays, 4).to_u64() + 1
-                choices(mut v, "display", "Desktop to record", ["Follow me", "1", "2", "3", "4"][0..n], [0u32, 1, 2, 3, 4][0..n], c.display, { n => .Display(n) })
-            }
-            size_row(s, mut v)
-        }
-        section(mut v, "games", "Games", "") { mut v =>
-            switch(mut v, "marks", "Show kills and deaths on Counter-Strike clips", c.marks, .Set(.Marks))
-            switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
-        }
-        section(mut v, "sound", "Sound", "Change a sound to play one of your own: any sound file, up to ${clip.CHIME_SECONDS} seconds of it.") { mut v =>
-            switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
-            switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
-            if c.microphone { microphones(s, mut v) }
-            sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
-            if c.clip_sound { for n in [0u64, 2, 3, 4] { chime_row(s, n, mut v) } }
-            sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
-            if c.screenshot_sound { chime_row(s, 1, mut v) }
-        }
-        section(mut v, "deck", "Stream Deck", "") { mut v =>
-            deck_row(mut v)
-        }
-        section(mut v, "files", "Files", "") { mut v =>
-            files_row(s, mut v)
-            switch(mut v, "notify", "Show a notification when you save something outside a game", c.notify, .Set(.Notify))
-            switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
-        }
-        section(mut v, "about", "About", "") { mut v =>
-            about_row(s, about, mut v)
-            if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
+        // The recorder asks Windows for at most 16.
+        if c.hotkeys.len() < 16 { v.row("add", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v => button(mut v, "add", "Add a hotkey", .Glass, .AddKey) } }
+    }
+    section(mut v, "deck", "Stream Deck", "") { mut v =>
+        line(mut v, "row", "Vial buttons") { mut v => button(mut v, "install", "Add to Stream Deck", .Glass, .StreamDeck) }
+    }
+}
+
+priv fn recording_tab(s: State, mut v: ui.View<Msg>) {
+    let c = s.settings
+    section(mut v, "quality", "Quality", format_note(c)) { mut v =>
+        quality(s, mut v)
+        size_row(s, mut v)
+    }
+    if s.displays > 1 {
+        section(mut v, "desktop", "Desktop", "") { mut v =>
+            let n = std.num.min(s.displays, 4).to_u64() + 1
+            choices(mut v, "display", "Desktop to record", ["Follow me", "1", "2", "3", "4"][0..n], [0u32, 1, 2, 3, 4][0..n], c.display, { n => .Display(n) })
         }
     }
-    v.key(.Escape, ui.Mods {}, .Go(.Clips))
+}
+
+priv fn sound_tab(s: State, mut v: ui.View<Msg>) {
+    let c = s.settings
+    section(mut v, "hear", "What you hear", "") { mut v =>
+        switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
+    }
+    section(mut v, "mic", "Microphone", "") { mut v =>
+        switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
+        if c.microphone {
+            microphones(s, mut v)
+            percent(mut v, "volume", "Volume", c.microphone_volume, 200, true, { n => .MicrophoneVolume(n) })
+        }
+    }
+    if c.microphone {
+        section(mut v, "noise", "Background noise", "") { mut v =>
+            switch(mut v, "noise", "Take out background noise", c.noise_suppression, .Set(.NoiseSuppression))
+            percent(mut v, "strength", "Strength", c.noise_suppression_strength, 100, c.noise_suppression, { n => .NoiseStrength(n) })
+        }
+    }
+    section(mut v, "vial", "Vial's sounds", "") { mut v =>
+        sound_row(mut v, "clip", "Clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
+        if c.clip_sound { for n in [0u64, 2, 3, 4] { chime_row(s, n, mut v) } }
+        sound_row(mut v, "screenshot", "Screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
+        if c.screenshot_sound { chime_row(s, 1, mut v) }
+    }
+}
+
+priv fn games_tab(s: State, mut v: ui.View<Msg>) {
+    let c = s.settings
+    section(mut v, "games", "Counter-Strike", "") { mut v =>
+        switch(mut v, "marks", "Show kills and deaths on clips", c.marks, .Set(.Marks))
+    }
+    section(mut v, "after", "After a game", "") { mut v =>
+        switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
+    }
+}
+
+priv fn about_tab(s: State, mut v: ui.View<Msg>) {
+    let c = s.settings
+    let about = if s.mine is .Some(m) { "Vial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
+    section(mut v, "about", "About", "") { mut v =>
+        line(mut v, "row", about) { mut v =>
+            if s.tries_builds() { button(mut v, "builds", "Pick a build", .Glass, .Go(.Builds)) }
+            if s.mine.is_none() { button(mut v, "check", "Check for updates", .Glass, .Check) }
+        }
+        if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
+    }
 }
 
 /// The released Vial and the builds to try.

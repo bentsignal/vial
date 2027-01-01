@@ -321,13 +321,24 @@ priv fn Listener.done(l: Listener, p: Piece) needs { Os, std.Unsafe } fails { Er
 
 /// Adds everything the device has recorded to `mix`.
 pub fn Listener.drain(mut l: Listener, mut mix: Mix) needs { Os, std.Unsafe } fails { Error } {
+    let plain = clip.Voice {}
+    l.drain_through(mut mix, mut plain)?
+}
+
+/// Adds everything a microphone has recorded to `mix`, as `voice` makes it.
+pub fn Listener.drain_through(mut l: Listener, mut mix: Mix, mut voice: clip.Voice) needs { Os, std.Unsafe } fails { Error } {
     while l.piece()? is .Some(p) {
         // Pieces follow on from each other; only a real gap moves the position.
         let drift = p.at - l.next
         if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = p.at }
         let from = l.level
         l.follow(p.at)
-        if !p.silent { mix.add(l.next, l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))) }
+        // Cleaning goes on through silence, or it would start afresh after each.
+        if !p.silent || voice.clean {
+            let sound = if p.silent { Vec.filled(p.frames * 2, 0.0f32) } else { l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level)) }
+            let (at, out) = voice.feed(l.next, move sound)
+            mix.add(at, out)
+        }
         l.next += p.frames.to_i64()
         l.done(p)?
     }

@@ -19,6 +19,12 @@ pub struct Settings {
     pub microphone: bool = true
     /// Which microphone, as Windows identifies it; empty is Windows' default.
     pub microphone_id: str = ""
+    /// How loud the microphone is in clips, in percent, up to 200: it is heard as `voice_gain` says.
+    pub microphone_volume: u32 = 100
+    /// Take the noise around the voice out of the microphone, typing too (`Voice`).
+    pub noise_suppression: bool = true
+    /// How much of that noise, in percent: less leaves the voice more as it was.
+    pub noise_suppression_strength: u32 = 50
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Vial`.
@@ -170,9 +176,17 @@ pub fn Settings.read(text: str) -> Settings {
     s.clip_volume = std.num.min(s.clip_volume, 100)
     s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
     s.player_volume = std.num.min(s.player_volume, 100)
+    s.microphone_volume = std.num.min(s.microphone_volume, 200)
+    s.noise_suppression_strength = std.num.min(s.noise_suppression_strength, 100)
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     if !s.open_after_asked { s.open_after = true }
     move s
+}
+
+/// The microphone's volume as a factor. Ears hear steps of the square as even: 200 % is four times as loud.
+pub fn Settings.voice_gain(s: Settings) -> f32 {
+    let x = s.microphone_volume.to_f32() / 100.0
+    x * x
 }
 
 /// Low, Medium and High up to 0.1.3 as lines, frames per second and megabits per second, and the
@@ -203,6 +217,9 @@ test "settings keep defaults for missing fields and refuse silly ones" {
     assert s.seconds == 60 && s.fps == 120 && s.mbps == 15 && s.clip_sound && s.screenshot_sound
     assert Settings.read("not json") == Settings {}
     assert s.microphone && !Settings.read("{\"microphone\":false}").microphone
+    assert s.microphone_volume == 100 && s.voice_gain() == 1.0 && s.noise_suppression && s.noise_suppression_strength == 50
+    let loud = Settings.read("{\"microphone_volume\":900,\"noise_suppression\":false,\"noise_suppression_strength\":300}")
+    assert loud.microphone_volume == 200 && loud.voice_gain() == 4.0 && !loud.noise_suppression && loud.noise_suppression_strength == 100
     assert Settings.read(std.json.encode(s)) == s
 }
 

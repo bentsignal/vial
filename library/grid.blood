@@ -17,6 +17,8 @@ namespace library
     pub tall: f32 = 1.0
     /// The button with words about it that the pointer is on.
     pub tip: Tip = .Nothing
+    /// What scrolls in the settings, which is measured once it is drawn.
+    pub content: ui.Id = ui.Id.none()
 }
 
 /// Buttons whose names alone could be mistaken for each other.
