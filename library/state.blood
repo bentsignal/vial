@@ -3,6 +3,9 @@ namespace library
 
 @derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds }
 
+/// The tabs of the settings.
+@derive(Copy, Eq) pub enum Tab { Hotkeys, Recording, Sound, Games, General, About }
+
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
@@ -15,6 +18,7 @@ namespace library
 
 pub enum Msg {
     Go { page: Page }
+    ToTab { tab: Tab }
     Open { index: u64 }
     /// Selects a clip, or stops selecting it.
     Toggle { index: u64 }
@@ -184,6 +188,8 @@ pub struct State {
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
+    /// The tab of the settings that is open.
+    pub tab: Tab = .Hotkeys
     /// The formats the graphics card can record in, H.264 first.
     pub codecs: Vec<clip.Codec> = [.H264]
     /// The volume that `Mute` goes back to.
@@ -408,6 +414,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             if page == .Settings { s.listen(); s.looked = 0 }
             if page == .Builds { s.look_for_builds(d) }
         }
+        .ToTab(tab) => s.tab = tab
         .Toggle(index) => s.toggle(index)
         .SelectTo(index) => s.select_to(index)
         .SelectAll => { s.selected = []; for i in s.items { s.selected.push(i.path.clone()) } }
