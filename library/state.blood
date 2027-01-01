@@ -55,7 +55,23 @@ pub enum Msg {
     To { at: f32 }
     MarkFrom
     MarkTo
+    /// Saves the part that is kept, of the clip and of its picture, as a new file beside it.
     Trim
+    /// Saves it in the place of the file, which goes to the recycle bin.
+    Save
+    /// Shows a crop to choose the part of the picture that is kept, or keeps all of it again.
+    Crop
+    /// Keeps all of the picture again.
+    Uncrop
+    /// Keeps all of the clip and of its picture again.
+    Undo
+    /// Holds the crop to one of `SHAPES`.
+    Shape { v: u32 }
+    /// The picture, `pw` by `ph` points on screen, was dragged over from `x0`, `y0` to `x1`, `y1`, in
+    /// fractions of its size.
+    CropDrag { start: bool, x0: f32, y0: f32, x1: f32, y1: f32, pw: f32, ph: f32 }
+    /// The crop was let go.
+    CropLet
     /// Asks how to make a smaller copy of the open clip, to copy and send.
     Shrink
     /// Its choices: a limit in megabytes or 0, lines or 0 for the most that fits, the frame rate, and
@@ -151,16 +167,41 @@ pub struct Opened {
     /// While the bar is held: the clip stands still, so that it is not heard in pieces, but still shows
     /// that it is playing.
     pub scrubbing: bool = false
+    /// While its crop is dragged: the clip stands still, so that each turn of the loop is the pointer's.
+    pub still: bool = false
     pub from: f64 = 0.0
     pub to: f64
     pub broken: bool = false
+    /// Whether a new clip is being saved from it, or what is kept made ready to copy, and how far
+    /// that is, in thousandths.
     pub trimming: bool = false
-    /// While the part that is kept is being made ready to copy.
     pub copying: bool = false
+    /// Whether what is being saved takes the place of the file, and how far it is, in thousandths.
+    pub replacing: bool = false
+    pub saving: u64 = 0
+    /// The part of the picture that is kept, whether it is shown to be chosen, the shape it is held
+    /// to, and what a drag holds and where the crop was then. A crop is shown while there is one.
+    pub crop: Crop = Crop {}
+    pub cropping: bool = false
+    pub shape: u32 = 0
+    pub hold: Hold = .New
+    pub was: Crop = Crop {}
+    /// The picture's own size in pixels, once known.
+    pub px_w: u32 = 0
+    pub px_h: u32 = 0
 }
 
 /// Whether less than the whole clip is kept.
-pub fn Opened.cut(o: Opened) -> bool { o.from > 0.0 || o.to < o.item.seconds }
+pub fn Opened.cut(o: Opened) -> bool { o.item.video && (o.from > 0.0 || o.to < o.item.seconds) }
+
+/// Whether less than all of it is kept, of its time or its picture.
+pub fn Opened.edited(o: Opened) -> bool { o.cut() || !o.crop.whole() }
+
+/// Whether a file is being made from it.
+pub fn Opened.busy(o: Opened) -> bool { o.trimming || o.copying }
+
+/// Whether the clip moves on by itself.
+pub fn Opened.running(o: Opened) -> bool { o.playing && !o.scrubbing && !o.still }
 
 /// A clip that is being given a name, and the name so far. `here` when it is typed where the open
 /// clip's name is, and not in a question.
@@ -491,10 +532,13 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
         .Play | .Seek { .. } | .Scrub { .. } | .Let { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
-        .Trim => {
-            let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
-            if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
+        .Trim | .Save => {
+            let replace = msg is .Save
+            let job = if s.open is .Some(o) { if o.busy() || !o.edited() { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to, crop: o.crop, replace }) } } else { Option<Job>.None }
+            if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true; o.replacing = replace; o.saving = 0 }) }
         }
+        .Crop | .Uncrop | .Shape { .. } | .CropDrag { .. } | .CropLet => s.crop(msg)
+        .Undo => { s.playback(.Whole); s.crop(.Uncrop) }
         // A trimmed clip is copied as it is trimmed.
         .Copy => if s.open is .Some(o) && o.item.video && o.cut() {
             if !o.copying {
@@ -568,7 +612,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             if doomed.len() == 0 { return }
             // The player holds the file open.
             s.close_clip()
-            for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
+            for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0, Crop {}) }
             save_cuts(s.cuts)
             s.page = .Clips
             s.selected = []
@@ -864,7 +908,7 @@ pub fn State.focus_on(mut s: State, id: ui.Id) needs { win.Os } {
 
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
-    if s.open is .Some(o) { if o.playing { return 0 } }
+    if s.open is .Some(o) { if o.playing && !o.still { return 0 } }
     // Until the caret blinks.
     if s.in_field() { return std.num.max(((BLINK - (s.now - s.blink_at) % BLINK) * 1000 / clip.SECOND).to_u64(), 1) }
     if s.pictures { return 15 }
@@ -900,7 +944,7 @@ priv fn State.tips(mut s: State) needs { win.Os, std.sys.Fs } {
 /// Everything that happens without being asked: once per turn of the window's loop.
 pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
-    if s.open is .Some(o) { if o.playing { win.next_refresh() } }
+    if s.open is .Some(o) { if o.playing && !o.still { win.next_refresh() } }
     s.now = win.now()
     if s.now > s.settle { s.settle_now() }
     s.choose()
@@ -924,9 +968,11 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
             s.listen()
         }
     }
-    let (done, fetched, pictures, made) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.shrunk) }
+    let (done, fetched, pictures, made, saving) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.shrunk, i.saving) }
     s.pictures = pictures
-    if fetched != s.fetched || done.len() > 0 || made / 10 != s.made / 10 { s.dirty = true }
+    let further = false
+    s.with_open { mut o => if o.trimming && o.saving != saving { o.saving = saving; further = true } }
+    if further || fetched != s.fetched || done.len() > 0 || made / 10 != s.made / 10 { s.dirty = true }
     s.fetched = fetched
     s.made = made
     for r in move done { s.take(d, move r) }
@@ -1011,6 +1057,8 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                     o.image = ui.ImageId { raw: ui.WindowHost.image(host, 0, picture.rgba.view_of(), picture.w.to_u64(), picture.h.to_u64()).to_u32() }
                     o.w = picture.w
                     o.h = picture.h
+                    o.px_w = picture.w
+                    o.px_h = picture.h
                 }
             }
         }
@@ -1018,7 +1066,13 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.with_open { mut o => o.copying = false }
             s.say(if win.copy_files([path], []) { "Copied the trimmed part" } else { "Windows would not let the clipboard go. Try again." })
         }
-        .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
+        .Trimmed(path) => {
+            s.with_open({ mut o => o.trimming = false })
+            let low = std.text.ascii_lower_str(path)
+            s.say(if low.ends_with(".png") { "Saved the cropped screenshot" } else if low.contains(" crop") { "Saved the cropped clip" } else { "Saved the trimmed clip" })
+            s.rescan(d)
+        }
+        .Replaced { path, new } => s.replace(d, path, new)
         // Not one that was stopped.
         .Shrunk { path, bytes } => if s.making.len() > 0 {
             s.making = ""
@@ -1046,6 +1100,34 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .NotShrunk(why) => if s.making.len() > 0 { s.making = ""; s.shrink = .None; s.say(why) }
         .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false; o.copying = false }); s.say(why) }
     }
+}
+
+/// Puts `new`, what was kept of `path`, in its place, and sends `path` to the recycle bin. It keeps
+/// its place in the list.
+priv fn State.replace(mut s: State, d: Desk, path: str, new: str) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    let shown = false
+    let playing = false
+    s.with_open { mut o => if o.item.path == path { o.trimming = false; shown = true; playing = o.playing } }
+    // The player holds the file open.
+    if shown { s.close_clip() }
+    let _ = win.same_time(path, new)
+    let recycled = win.recycle([path.clone()])
+    let done = recycled && try { std.sys.Fs.rename(new, path)?; true } catch { std.sys.IoError { .. } => false }
+    if !recycled { let _ = try { std.sys.Fs.remove(new)?; true } catch { std.sys.IoError { .. } => false } }
+    if done {
+        note_cut(mut s.cuts, path, 0.0, 0.0, 0.0, Crop {})
+        s.cut_changed = true
+        s.keep_cuts()
+        let left: Vec<Thumb> = []
+        for t in s.thumbs { if t.path == path { s.forget(t) } else { left.push(t.clone()) } }
+        s.thumbs = left
+    }
+    if shown {
+        s.open_file(d, path)
+        if !playing { s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } } }
+    }
+    s.say(if done { "Saved. The one before is in the recycle bin." } else if recycled { "Could not put the new one in its place" } else { "Windows would not let it be replaced. Another program may have it open." })
+    s.rescan(d)
 }
 
 priv fn State.forget(s: State, t: Thumb) needs { ui.WindowHost } { if !t.image.is_none() { let _ = ui.WindowHost.release_image(s.host, t.image.raw.to_u64()) } }
@@ -1091,10 +1173,12 @@ pub fn State.open_file(mut s: State, d: Desk, path: str) needs { win.Os, win.Not
 priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.close_clip()
     let o = Opened { to: item.seconds, item: item.clone() }
-    if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
+    if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { if item.video { o.from = c.from; o.to = c.to; o.at = c.from }; o.crop = c.crop; o.cropping = !c.crop.whole() }
     if item.video {
         let m = about(item.path)
         o.lead = m.lead
+        o.px_w = m.w
+        o.px_h = m.h
         // The thumbnail of a file that Vial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }
@@ -1146,7 +1230,7 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
         if !p.ready() { return false }
         // Media Foundation measures the file itself; trust it over nothing.
         if o.to <= 0.0 { o.to = p.length() - o.lead; o.item.seconds = o.to }
-        if o.playing && !o.scrubbing {
+        if o.running() {
             let at = std.num.max(p.at() - o.lead, 0.0)
             // The player's clock steps back a little when the sound starts. The needle waits for it.
             if at > o.at || o.at - at > 0.3 { o.at = at }
@@ -1165,7 +1249,7 @@ priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHos
     let new = false
     s.with_open { mut o =>
         if o.player is .Some(p) {
-            if p.picture(mut px, !o.playing || o.scrubbing) {
+            if p.picture(mut px, !o.running()) {
                 new = true
                 let w = p.w.to_u64()
                 let h = p.h.to_u64()
@@ -1206,13 +1290,60 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length) }
         if o.player is .Some(p) {
             if goto.is_some() { p.seek(o.at + o.lead) }
-            p.play(o.playing && !o.scrubbing)
+            p.play(o.running())
         }
         whole = length
-        cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to })
+        cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to, crop: o.crop })
     }
     if cut is .Some(c) {
-        if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true }
+        if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole, c.crop); s.cut_changed = true }
+    }
+}
+
+/// The least a crop may be, in pixels of the picture: a smaller part would show nothing.
+priv const LEAST_CROP: f64 = 64.0
+
+/// How a crop of the open picture is dragged.
+priv fn rules_of(o: Opened) -> Rules {
+    let (w, h) = if o.px_w > 0 && o.px_h > 0 { (o.px_w, o.px_h) } else { (o.w, o.h) }
+    let (fw, fh) = (std.num.max(w, 1).to_f64(), std.num.max(h, 1).to_f64())
+    Rules { aspect: fw / fh, ratio: shape_ratio(o.shape), least_w: std.num.min(LEAST_CROP / fw, 1.0), least_h: std.num.min(LEAST_CROP / fh, 1.0) }
+}
+
+/// Chooses the part of the picture that is kept.
+pub fn State.crop(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
+    let cut = Option<Cut>.None
+    s.with_open { mut o =>
+        // The clip goes on when the crop is let go.
+        if msg is .CropLet && o.still { o.still = false; if o.player is .Some(p) { p.play(o.running()) } }
+        let changed = !o.busy() && !o.broken
+        if changed {
+            match msg {
+                // Put away, a crop keeps all of the picture again.
+                .Crop => { o.cropping = !o.cropping; if !o.cropping { o.crop = Crop {}; o.shape = 0 } }
+                .Uncrop => { o.crop = Crop {}; o.shape = 0; o.cropping = false }
+                .Shape(v) => { o.shape = v; o.crop = o.crop.shaped(rules_of(o)) }
+                .CropDrag { start, x0, y0, x1, y1, pw, ph } => {
+                    // Drawing a new crop starts once the pointer has moved a little, so a click is not one.
+                    let moved = std.f32.abs(x1 - x0) * pw > 4.0 || std.f32.abs(y1 - y0) * ph > 4.0
+                    changed = o.cropping && !start && (o.hold != .New || moved)
+                    if o.cropping && start {
+                        o.hold = o.crop.held(x0.to_f64(), y0.to_f64(), pw.to_f64(), ph.to_f64())
+                        o.was = o.crop
+                        o.still = true
+                        if o.player is .Some(p) { p.play(false) }
+                    }
+                    if changed { o.crop = drag(o.was, o.hold, x0.to_f64(), y0.to_f64(), x1.to_f64(), y1.to_f64(), rules_of(o)) }
+                }
+                _ => changed = false
+            }
+        }
+        if changed { cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to, crop: o.crop }) }
+    }
+    if cut is .Some(c) {
+        let length = if s.open is .Some(o) { o.item.seconds } else { 0.0 }
+        note_cut(mut s.cuts, c.path, c.from, c.to, length, c.crop)
+        s.cut_changed = true
     }
 }
 

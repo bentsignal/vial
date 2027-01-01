@@ -72,6 +72,14 @@ A recording from start to stop follows the ring to the disk (`recorder/tape.bloo
 as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Vial was killed. Unlike a clip's, its `moov` is last.
 
+Trimming copies whole keyframe blocks and hides the rest with an edit list; nothing is encoded again. Cropping a
+clip or recording has to be: its pictures are decoded and encoded again on the graphics card (`win/decoder.blood`,
+`crop_file` in `library/files.blood`), behind every other program's work there (`Gpu.humble`), while its sound and
+marks are copied as a trim copies them. A small part is made larger, up to 720 lines, never past the clip's own
+size. A screenshot's crop is cut from its pixels. Crops are kept with the trims, in `cuts.json`. Save puts what is kept in the file's
+place, with its times, so that it stays where it was in the list, and sends the one before to the recycle bin
+(`State.replace`); Save as new puts it beside. Copy leaves a crop out until it is saved.
+
 Copy is the button in blood on a clip's page, because sharing is what most open a clip for. Resting on it
 shows at once a card with the clip's size and "Copy a smaller version", which puts a copy on the clipboard
 to send where files may only be so large: under a size, at a resolution and frame rate the user picks,

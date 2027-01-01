@@ -1,5 +1,5 @@
-/// `library`: the window. It lists, plays and trims clips, makes smaller copies of them to send, and changes
-/// the settings. It is its own program, so nothing of it is in memory while it is closed.
+/// `library`: the window. It lists, plays, trims and crops clips, makes smaller copies of them to send,
+/// and changes the settings. It is its own program, so nothing of it is in memory while it is closed.
 Package {
     name: "library"
     entry: "library.main"

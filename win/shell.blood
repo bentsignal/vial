@@ -60,6 +60,28 @@ pub fn recycle(paths: [str]) -> bool needs { Os, std.Unsafe } {
     done
 }
 
+/// Gives `to` the times of `from`, a tick later when it was saved, so that it is listed where `from`
+/// was and no picture of `from` is taken for it.
+pub fn same_time(from: str, to: str) -> bool needs { Os } {
+    // FILE_READ_ATTRIBUTES and FILE_WRITE_ATTRIBUTES, shared with all, OPEN_EXISTING.
+    let a = Api.create_file(wide(from).view_of(), 0x80, 7, 0, 3, 0, 0)
+    if a == INVALID_FILE { return false }
+    let created: u64 = 0
+    let accessed: u64 = 0
+    let written: u64 = 0
+    let read = Api.file_time(a, mut created, mut accessed, mut written) != 0
+    let _ = Api.close(a)
+    if !read { return false }
+    let b = Api.create_file(wide(to).view_of(), 0x100, 7, 0, 3, 0, 0)
+    if b == INVALID_FILE { return false }
+    written += 1
+    let done = Api.set_file_time(b, mut created, mut accessed, mut written) != 0
+    let _ = Api.close(b)
+    done
+}
+
+priv const INVALID_FILE: u64 = 0xffff_ffff_ffff_ffff
+
 /// Memory the clipboard can keep, holding `bytes`.
 priv fn shared_memory(bytes: [u8]) -> u64 needs { Os } {
     let memory = Api.global_alloc(2, bytes.len())

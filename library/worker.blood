@@ -5,7 +5,8 @@ namespace library
 pub enum Job {
     Scan { folder: str }
     View { path: str }
-    Trim { path: str, from: f64, to: f64 }
+    /// Saves part of a clip, or of its picture, as a new one, or to go in its place.
+    Trim { path: str, from: f64, to: f64, crop: Crop, replace: bool }
     /// Makes a smaller copy of the part from `from` to `to` for the clipboard, under `limit` megabytes
     /// if that is not 0.
     /// It goes on while `Inbox.going` is its `id`.
@@ -28,6 +29,8 @@ pub enum Done {
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
     Trimmed { path: str }
+    /// What is kept of `path`, saved as `new` to take its place.
+    Replaced { path: str, new: str }
     /// The smaller copy, and how large it is.
     Shrunk { path: str, bytes: u64 }
     NotShrunk { why: str }
@@ -46,6 +49,8 @@ pub enum Done {
 
 pub struct Inbox {
     pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
+    /// How far a crop is, in thousandths.
+    pub saving: u64 = 0
     /// How far a smaller copy is, in thousandths, and the one that is wanted: another stops.
     pub shrunk: u64 = 0, pub going: u64 = 0
     /// The files whose thumbnails are missing, most wanted first, and those being made.
@@ -146,7 +151,13 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
-        .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .Trim { path, from, to, crop, replace } => {
+            let _ = saving(d, 0)
+            try {
+                if replace { Done.Replaced { path: path.clone(), new: replacement(path, from, to, crop, { n => saving(d, n) })? } }
+                else { Done.Trimmed(trim(path, from, to, crop, { n => saving(d, n) })?) }
+            } catch { TrimError { why } => .Failed(why) }
+        }
         .Shrink { path, from, to, plan, limit, id } => try {
             if !along(d, id, 0.0) { return .NotShrunk("Stopped") }
             let made = shrink(path, from, to, plan, limit, copies_folder(), { f => along(d, id, f) })?
@@ -176,6 +187,8 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
     }
 }
 
+/// Records how far a crop is. False when it is time to stop.
+priv fn saving(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.saving = n; !i.quit } }
 /// Records how far a smaller copy is. False when it is time to stop.
 priv fn along(d: Desk, id: u64, f: f64) -> bool {
     d.inbox.with { mut i =>

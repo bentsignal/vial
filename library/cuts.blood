@@ -2,9 +2,10 @@
 /// after leaving it or closing the window.
 namespace library
 
-/// The part of a clip that was chosen, in seconds.
+/// The part of a clip that was chosen, in seconds, and the part of its picture. A screenshot has only
+/// the second.
 @derive(std.Json, Eq)
-pub struct Cut { pub path: str, pub from: f64, pub to: f64 }
+pub struct Cut { pub path: str, pub from: f64, pub to: f64, pub crop: Crop = Crop {} }
 
 @derive(std.Json) priv struct Cuts { cuts: Vec<Cut> = [] }
 
@@ -29,27 +30,44 @@ pub fn save_cuts(all: Vec<Cut>) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 /// Notes where `path` is cut. Keeping all of a clip needs no note.
-pub fn note_cut(mut all: Vec<Cut>, path: str, from: f64, to: f64, length: f64) {
+pub fn note_cut(mut all: Vec<Cut>, path: str, from: f64, to: f64, length: f64, crop: Crop) {
     let left: Vec<Cut> = []
     for c in all { if c.path != path { left.push(c.clone()) } }
-    if from > 0.0 || to < length { left.push(Cut { path: path.clone(), from, to }) }
+    if from > 0.0 || to < length || !crop.whole() { left.push(Cut { path: path.clone(), from, to, crop }) }
     all = left
 }
 
-/// Where `path` was cut, if that still makes sense for its length.
-pub fn cut_of(all: Vec<Cut>, path: str, length: f64) -> Option<(f64, f64)> {
-    for c in all { if c.path == path && c.from >= 0.0 && c.from < c.to && c.to <= length + 0.01 { return .Some((c.from, std.num.min(c.to, length))) } }
+/// Where `path` was cut, if that still makes sense for its length, which is 0 for a screenshot.
+pub fn cut_of(all: Vec<Cut>, path: str, length: f64) -> Option<Cut> {
+    for c in all {
+        if c.path != path || !c.crop.valid() { continue }
+        if length <= 0.0 { return .Some(Cut { path: path.clone(), from: 0.0, to: 0.0, crop: c.crop }) }
+        if c.from >= 0.0 && c.from < c.to && c.to <= length + 0.01 { return .Some(Cut { path: path.clone(), from: c.from, to: std.num.min(c.to, length), crop: c.crop }) }
+    }
     .None
 }
 
 test "a cut is remembered until the whole clip is kept again" {
     let all: Vec<Cut> = []
-    note_cut(mut all, "a", 2.0, 5.0, 10.0)
-    note_cut(mut all, "b", 0.0, 9.0, 10.0)
-    note_cut(mut all, "a", 3.0, 5.0, 10.0)
+    let whole = Crop {}
+    note_cut(mut all, "a", 2.0, 5.0, 10.0, whole)
+    note_cut(mut all, "b", 0.0, 9.0, 10.0, whole)
+    note_cut(mut all, "a", 3.0, 5.0, 10.0, whole)
     assert all.len() == 2
-    assert cut_of(all, "a", 10.0) == .Some((3.0, 5.0))
+    assert cut_of(all, "a", 10.0) == .Some(Cut { path: "a", from: 3.0, to: 5.0 })
     assert cut_of(all, "a", 4.0).is_none()
-    note_cut(mut all, "a", 0.0, 10.0, 10.0)
+    note_cut(mut all, "a", 0.0, 10.0, 10.0, whole)
     assert cut_of(all, "a", 10.0).is_none() && all.len() == 1
+}
+
+test "a crop is remembered with the cut, also of a screenshot" {
+    let all: Vec<Cut> = []
+    let part = Crop { x: 0.1, y: 0.2, w: 0.5, h: 0.5 }
+    note_cut(mut all, "a.mp4", 0.0, 10.0, 10.0, part)
+    note_cut(mut all, "b.png", 0.0, 0.0, 0.0, part)
+    assert all.len() == 2
+    assert cut_of(all, "a.mp4", 10.0) == .Some(Cut { path: "a.mp4", from: 0.0, to: 10.0, crop: part })
+    assert cut_of(all, "b.png", 0.0) == .Some(Cut { path: "b.png", from: 0.0, to: 0.0, crop: part })
+    note_cut(mut all, "b.png", 0.0, 0.0, 0.0, Crop {})
+    assert all.len() == 1
 }

@@ -160,6 +160,23 @@ pub fn sized_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f3
     }
 }
 
+/// A button for what takes a while. Once it is pressed it says `doing`, and blood fills it from the left
+/// as far as that has come, from 0 to 1. It is as wide all along, so that nothing beside it moves.
+pub fn busy_button(mut v: ui.View<Msg>, key: str, label: str, doing: str, kind: Kind, busy: bool, done: f32, move msg: Msg) {
+    let w = std.num.max(v.measure_text(label, button_font()), v.measure_text(doing, button_font())) + 28.0
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
+        if busy {
+            v.rect("glass", ui.Box { h: .Fill, style: v.style(glass(8.0)) })
+            if done > 0.0 { blood(mut v, "blood", std.num.max(w * std.num.min(done, 1.0), 16.0), BUTTON_H, 8.0, 0.0) }
+        } else if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
+        let hit = v.style(ui.Style {
+            font: button_font(), color: .Some(look().text), hover_color: .Some(rgb(0xffffff, 1.0))
+            ..if busy { over_blood(8.0) } else if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
+        })
+        v.button_box("hit", if busy { doing } else { label }, .Fill, .Fill, hit, msg)
+    }
+}
+
 /// A bar in the place of a button, filling with blood as what it stands for gets on: `f` from 0 to 1.
 /// Only the number changes, in a place of its own, so that nothing moves.
 pub fn progress(mut v: ui.View<Msg>, key: str, label: str, f: f32, w: f32) {
@@ -201,6 +218,16 @@ pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, move msg: Msg) {
 pub fn face_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); face(mut v) }
+    }
+}
+
+/// The same, full of blood while what it does is on.
+pub fn toggle_button(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
+        if on { halo(mut v, BUTTON_H, BUTTON_H, 8.0); blood(mut v, "blood", BUTTON_H, BUTTON_H, 8.0, 0.0) }
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..if on { over_blood(8.0) } else { key_glass(8.0) } })
         v.button_box("hit", label, .Fill, .Fill, hit, msg)
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); face(mut v) }
     }
