@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- What the Stream Deck program shows for a key that clips any length. It keeps the length in the
+     key's settings, as `seconds`, and the plugin reads it from there (`streamdeck/main.blood`). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: #2d2d2d; color: #d8d8d8; font: 9pt "Segoe UI", sans-serif; }
+  body { padding: 10px 14px 10px 0; }
+  .item { display: flex; align-items: center; gap: 6px; min-height: 30px; }
+  label { flex: 0 0 94px; text-align: right; padding-right: 6px; color: #969696; }
+  select { flex: 1; min-width: 0; height: 24px; padding: 0 4px; border: 0; border-radius: 3px;
+           background: #3d3d3d; color: #d8d8d8; font: inherit; outline: none; }
+  select:focus { background: #464646; }
+</style>
+</head>
+<body>
+<div class="item">
+  <label for="minutes">Length</label>
+  <select id="minutes" aria-label="Minutes"></select>
+  <select id="seconds" aria-label="Seconds"></select>
+</div>
+<script>
+// As in Vial's settings: minutes and seconds, from 5 seconds to 10 minutes.
+const SHORTEST = 5, LONGEST = 600, FIRST = 45;
+
+const minutes = document.getElementById("minutes");
+const seconds = document.getElementById("seconds");
+for (let m = 0; m <= LONGEST / 60; m++) minutes.add(new Option(`${m} min`, m));
+for (let s = 0; s < 60; s += 5) seconds.add(new Option(`${s} s`, s));
+let socket = null, context = null;
+
+function show(n) {
+  minutes.value = Math.floor(n / 60);
+  // A length from elsewhere that is not on the list shows nothing until it is chosen.
+  seconds.value = n % 5 === 0 ? n % 60 : "";
+}
+
+function chosen() {
+  const n = +minutes.value * 60 + (+seconds.value || 0);
+  return Math.min(Math.max(n, SHORTEST), LONGEST);
+}
+
+for (const box of [minutes, seconds]) {
+  box.addEventListener("change", () => {
+    const n = chosen();
+    show(n);
+    if (socket && socket.readyState === 1) socket.send(JSON.stringify({ event: "setSettings", context, payload: { seconds: n } }));
+  });
+}
+
+// The Stream Deck program calls this when the page opens.
+function connectElgatoStreamDeckSocket(port, uuid, registerEvent, info, actionInfo) {
+  context = uuid;
+  let n = FIRST;
+  try {
+    const s = JSON.parse(actionInfo).payload.settings;
+    if (s && Number.isInteger(s.seconds) && s.seconds > 0 && s.seconds <= LONGEST) n = s.seconds;
+  } catch (e) {}
+  show(n);
+  socket = new WebSocket("ws://127.0.0.1:" + port);
+  socket.onopen = () => socket.send(JSON.stringify({ event: registerEvent, uuid }));
+}
+</script>
+</body>
+</html>

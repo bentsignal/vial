@@ -98,6 +98,11 @@ priv fn window(d: Desk, update: bool, raise: bool, open: str) -> u8 needs { win.
             if raise || open.len() > 0 { win.raise(hwnd) }
         }
         s.seen = seen
+        // The settings are as tall as they were drawn, which their scrolling needs.
+        if s.page == .Settings && !seen.content.is_none() {
+            if rect_of(mut r, seen.content) is .Some(at) { if at.h != s.settings_tall { s.settings_tall = at.h; s.dirty = true } }
+        }
+        if seen.tip == .Send { if rect_of(mut r, copy_button()) is .Some(at) { s.anchor = at } }
         // The list's keys would take those the search needs.
         s.focus_on(focused(mut r))
         for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }
@@ -108,6 +113,17 @@ priv fn window(d: Desk, update: bool, raise: bool, open: str) -> u8 needs { win.
     s.settle_now()
     s.close_clip()
     0
+}
+
+/// Where `id` was drawn.
+priv fn rect_of(mut r: ui.app.Runner<ui.app.Main, Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return .None }
+    let at: Option<ui.Rect> = .None
+    if move r.take_slot(ix) is .Some(slot) {
+        at = slot.session.scene.rect_of(id)
+        r.restore_slot(ix, move slot)
+    }
+    at
 }
 
 /// What has the keyboard.

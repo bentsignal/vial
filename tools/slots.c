@@ -65,7 +65,7 @@ int main(void){
   SLOT(IMFDXGIDeviceManager,ResetDevice);SLOT(IMFDXGIBuffer,GetResource);SLOT(IMFDXGIBuffer,GetSubresourceIndex);
   SLOT(ICodecAPI,SetValue);SLOT(ICodecAPI,IsSupported);
   SLOT(IMFSourceReader,SetStreamSelection);SLOT(IMFSourceReader,GetNativeMediaType);SLOT(IMFSourceReader,GetCurrentMediaType);SLOT(IMFSourceReader,SetCurrentMediaType);SLOT(IMFSourceReader,SetCurrentPosition);SLOT(IMFSourceReader,ReadSample);SLOT(IMFSourceReader,GetPresentationAttribute);
-  SLOT(IShellItemImageFactory,GetImage);SLOT(IFileOpenDialog,Show);SLOT(IFileOpenDialog,SetOptions);SLOT(IFileOpenDialog,GetResult);SLOT(IShellItem,GetDisplayName);
+  SLOT(IShellItemImageFactory,GetImage);SLOT(IFileOpenDialog,Show);SLOT(IFileOpenDialog,SetFileTypes);SLOT(IFileOpenDialog,SetTitle);SLOT(IFileOpenDialog,SetOptions);SLOT(IFileOpenDialog,GetResult);SLOT(IShellItem,GetDisplayName);
   SLOT(IMFMediaEngineClassFactory,CreateInstance);
   SLOT(IMFMediaEngine,SetSource);SLOT(IMFMediaEngine,Load);SLOT(IMFMediaEngine,Play);SLOT(IMFMediaEngine,Pause);SLOT(IMFMediaEngine,IsPaused);SLOT(IMFMediaEngine,IsEnded);SLOT(IMFMediaEngine,GetCurrentTime);SLOT(IMFMediaEngine,SetCurrentTime);SLOT(IMFMediaEngine,GetDuration);SLOT(IMFMediaEngine,GetReadyState);SLOT(IMFMediaEngine,GetError);SLOT(IMFMediaEngine,GetNativeVideoSize);SLOT(IMFMediaEngine,SetVolume);SLOT(IMFMediaEngine,Shutdown);SLOT(IMFMediaEngine,TransferVideoFrame);SLOT(IMFMediaEngine,OnVideoStreamTick);SLOT(IMFMediaEngine,SetAutoPlay);SLOT(IMFMediaEngine,SetLoop);SLOT(IMFMediaEngineEx,SetCurrentTimeEx);
   SLOT(IMMDeviceEnumerator,EnumAudioEndpoints);SLOT(IMMDeviceEnumerator,GetDefaultAudioEndpoint);SLOT(IMMDeviceEnumerator,GetDevice);SLOT(IMMDeviceCollection,GetCount);SLOT(IMMDeviceCollection,Item);SLOT(IMMDevice,OpenPropertyStore);SLOT(IMMDevice,GetState);SLOT(IPropertyStore,GetValue);SLOT(IMMDevice,Activate);SLOT(IMMDevice,GetId);
@@ -92,7 +92,7 @@ int main(void){
   G(MF_TRANSFORM_ASYNC_UNLOCK);G(MF_SA_D3D11_AWARE);G(MFSampleExtension_CleanPoint);G(MF_LOW_LATENCY);
   G(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING);G(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING);G(MF_SOURCE_READER_D3D_MANAGER);G(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS);
   G(MF_MEDIA_ENGINE_CALLBACK);G(MF_MEDIA_ENGINE_DXGI_MANAGER);G(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT);
-  G(CODECAPI_AVEncCommonRateControlMode);G(CODECAPI_AVEncCommonMeanBitRate);G(CODECAPI_AVEncCommonMaxBitRate);G(CODECAPI_AVEncMPVGOPSize);G(CODECAPI_AVEncMPVDefaultBPictureCount);G(CODECAPI_AVEncCommonQualityVsSpeed);G(CODECAPI_AVEncVideoForceKeyFrame);G(CODECAPI_AVLowLatencyMode);G(CODECAPI_AVEncCommonQuality);G(CODECAPI_AVEncCommonBufferSize);
+  G(CODECAPI_AVEncCommonRateControlMode);G(CODECAPI_AVEncCommonMeanBitRate);G(CODECAPI_AVEncCommonMaxBitRate);G(CODECAPI_AVEncMPVGOPSize);G(CODECAPI_AVEncMPVDefaultBPictureCount);G(CODECAPI_AVEncCommonQualityVsSpeed);G(CODECAPI_AVEncVideoForceKeyFrame);G(CODECAPI_AVLowLatencyMode);G(CODECAPI_AVEncCommonQuality);G(CODECAPI_AVEncCommonBufferSize);G(CODECAPI_AVEncVideoMinQP);
   puts("");
 #define S(T) printf("pub const SIZEOF_%s: u64 = %zu\n",#T,sizeof(T))
 #define O(T,F) printf("pub const %s_%s: u64 = %zu\n",#T,#F,offsetof(T,F))

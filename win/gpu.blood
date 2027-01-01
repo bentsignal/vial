@@ -42,6 +42,12 @@ pub fn Gpu.open() -> Gpu needs { Os, std.Unsafe } fails { Error } {
     }
 }
 
+/// Lets every other program's work on the card go first, as work nobody waits for should.
+pub fn Gpu.humble(g: Gpu) needs { Os, std.Unsafe } {
+    let dxgi = query(g.device, IID_IDXGIDevice)
+    if dxgi != 0 { let _ = Call.i1(method(dxgi, IDXGIDevice_SetGPUThreadPriority), dxgi, (-7i64).to_u64()); release(dxgi) }
+}
+
 pub fn Gpu.close(g: Gpu) needs { Os, std.Unsafe } {
     for p in [g.video_context, g.video_device, g.winrt, g.context, g.device] { release(p) }
 }
@@ -50,12 +56,6 @@ pub fn Gpu.close(g: Gpu) needs { Os, std.Unsafe } {
 pub fn Gpu.share(g: Gpu) -> Gpu needs { Os, std.Unsafe } {
     for p in [g.video_context, g.video_device, g.winrt, g.context, g.device] { add_ref(p) }
     g
-}
-
-/// Lets every other program's work on the graphics card go first, games and recording included.
-pub fn Gpu.behind(g: Gpu) needs { Os, std.Unsafe } {
-    let dxgi = query(g.device, IID_IDXGIDevice)
-    if dxgi != 0 { let _ = Call.i1(method(dxgi, IDXGIDevice_SetGPUThreadPriority), dxgi, 0xffff_fff9u64); release(dxgi) }
 }
 
 /// Whether the driver was reset or the card removed.
@@ -149,17 +149,22 @@ pub fn Scaler.target(s: Scaler, texture: u64) -> u64 needs { Os, std.Unsafe } fa
     view_
 }
 
-/// Draws `texture` to `target`, a view from `Scaler.target`.
-pub fn Scaler.draw(s: Scaler, texture: u64, target: u64) needs { Os, std.Unsafe } fails { Error } {
-    s.rect(ID3D11VideoContext_VideoProcessorSetStreamSourceRect, 0, 0, s.in_w.to_u64(), s.in_h.to_u64())
-    s.blt(texture, 0, target)?
-}
-
-/// Takes pictures in BT.709 at limited range, as clips are, in place of the screen's RGB.
+/// Takes pictures that are BT.709 YUV in limited range, as video decoders give them.
 pub fn Scaler.from_video(s: Scaler) needs { Os, std.Unsafe } {
     wr32(s.scratch, 0, 0x14)
     let vc = s.gpu.video_context
     let _ = Call.i3(method(vc, ID3D11VideoContext_VideoProcessorSetStreamColorSpace), vc, s.processor, 0, s.scratch)
+}
+
+/// Draws `texture` to `target`, a view from `Scaler.target`.
+pub fn Scaler.draw(s: Scaler, texture: u64, target: u64) needs { Os, std.Unsafe } fails { Error } {
+    s.draw_slice(texture, 0, target)?
+}
+
+/// The same from one picture in an array of them, as decoders keep them.
+pub fn Scaler.draw_slice(s: Scaler, texture: u64, slice: u32, target: u64) needs { Os, std.Unsafe } fails { Error } {
+    s.rect(ID3D11VideoContext_VideoProcessorSetStreamSourceRect, 0, 0, s.in_w.to_u64(), s.in_h.to_u64())
+    s.blt(texture, slice, target)?
 }
 
 /// Draws the part `w` by `h` at `x`, `y` of slice `slice` of `texture` over all of `target`.
@@ -171,8 +176,7 @@ pub fn Scaler.draw_part(s: Scaler, texture: u64, slice: u32, target: u64, x: u32
 
 priv fn Scaler.blt(s: Scaler, texture: u64, slice: u32, target: u64) needs { Os, std.Unsafe } fails { Error } {
     let d = s.scratch
-    for i in 0..4u64 { wr32(d, i * 4, if i == 1 { 1 } else { 0 }) }
-    wr32(d, 12, slice)
+    for i in 0..4u64 { wr32(d, i * 4, if i == 1 { 1 } else if i == 3 { slice } else { 0 }) }
     let input: u64 = 0
     let vd = s.gpu.video_device
     let vc = s.gpu.video_context

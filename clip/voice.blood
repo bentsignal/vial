@@ -1,0 +1,153 @@
+/// What is done to the microphone before it is mixed: its volume, and, if wanted, the noise around the
+/// voice taken out with RNNoise (`Denoiser`): fans and hum, and typing and clicks too.
+namespace clip
+
+/// A microphone's sound on its way to the mix.
+pub struct Voice {
+    /// How loud, as a factor, and whether the noise is taken out.
+    pub gain: f32 = 1.0
+    pub clean: bool = false
+    /// How much of the noise is taken out, from 0 to 1 (`Denoiser.strength`).
+    pub strength: f32 = 1.0
+    /// The gain now, which follows `gain` so that a change does not click.
+    level: f32 = 1.0
+    /// The clock's sample after the last one heard, or -1 before the first.
+    next: i64 = -1
+    cleaner: Option<Cleaner> = .None
+    /// RNNoise's weights, read the first time the noise is taken out.
+    net: Option<Net> = .None
+}
+
+/// Takes interleaved stereo that starts at sample `at` of the clock, and gives back what goes in the
+/// mix and where. Without cleaning that is the same place; cleaning gives back what it heard 20 to 30 ms
+/// before.
+pub fn Voice.feed(mut v: Voice, at: i64, move sound: Vec<f32>) -> (i64, Vec<f32>) {
+    let jumped = at != v.next
+    v.next = at + (sound.len() / 2).to_i64()
+    if !v.clean {
+        v.cleaner = .None
+        v.net = .None
+        v.loudness(mut sound)
+        return (at, move sound)
+    }
+    if v.net.is_none() { v.net = .Some(Net.load()) }
+    if jumped || v.cleaner.is_none() { v.cleaner = .Some(Cleaner.new(at)) }
+    let .Some(c) = std.mem.take(mut v.cleaner) else { return (at, []) }
+    let cleaner = move c
+    cleaner.denoiser.strength = v.strength
+    let .Some(n) = std.mem.take(mut v.net) else { return (at, []) }
+    let net = move n
+    let (from, out) = cleaner.feed(mut net, sound)
+    v.cleaner = .Some(move cleaner)
+    v.net = .Some(move net)
+    let out = move out
+    v.loudness(mut out)
+    (from, move out)
+}
+
+priv fn Voice.loudness(mut v: Voice, mut sound: Vec<f32>) {
+    if v.level == v.gain && v.gain == 1.0 { return }
+    for i in 0..sound.len() / 2 {
+        // A fiftieth of a second to get there.
+        v.level += (v.gain - v.level) * 0.001
+        if std.f32.abs(v.gain - v.level) < 0.0001 { v.level = v.gain }
+        sound[i * 2] *= v.level
+        sound[i * 2 + 1] *= v.level
+    }
+}
+
+/// Frames of a microphone, which is one voice: left and right together, as loud as 16-bit sound.
+priv struct Cleaner {
+    denoiser: Denoiser
+    heard: Vec<f32>
+    /// The clock's sample where `heard` starts.
+    start: i64
+    out: Vec<f32>
+}
+
+priv fn Cleaner.new(at: i64) -> Cleaner {
+    Cleaner { denoiser: Denoiser.new(), heard: Vec.with_capacity(DENOISE_FRAME), start: at, out: Vec.filled(DENOISE_FRAME, 0.0f32) }
+}
+
+/// Hears stereo and gives back the cleaned stereo of the frames it has finished, from where they start.
+priv fn Cleaner.feed(mut c: Cleaner, mut net: Net, sound: [f32]) -> (i64, Vec<f32>) {
+    // What comes out lags two frames behind what goes in: one the network hears ahead of the gains it
+    // gives, and one the windows overlap by.
+    let from = c.start - (2 * DENOISE_FRAME).to_i64()
+    let done: Vec<f32> = Vec.with_capacity(sound.len() + DENOISE_FRAME * 2)
+    for i in 0..sound.len() / 2 {
+        c.heard.push((sound[i * 2] + sound[i * 2 + 1]) * 16_384.0)
+        if c.heard.len() < DENOISE_FRAME { continue }
+        let _ = c.denoiser.frame(mut net, c.heard, mut c.out)
+        for x in c.out { let y = x / 32_768.0; done.push(y); done.push(y) }
+        c.heard.clear()
+        c.start += DENOISE_FRAME.to_i64()
+    }
+    (from, move done)
+}
+
+/// Noise for the tests, the same every time.
+priv struct Hiss { a: u32 = 1 }
+
+priv fn Hiss.next(mut h: Hiss) -> f32 {
+    h.a = h.a.wrapping_mul(1664525).wrapping_add(1013904223)
+    (h.a >> 8).to_f32() / 16_777_216.0 - 0.5
+}
+
+/// Stereo of steady noise and, every so often, a click of a key.
+priv fn noisy(mut h: Hiss, from: u64, frames: u64, noise: f32, clicks: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in from..from + frames {
+        // A key every 150 ms, dying away within a few.
+        let since = (i % 7200).to_f32()
+        let x = noise * h.next() + clicks * h.next() * std.f32.exp(0.0 - since / 120.0)
+        out.push(x)
+        out.push(x)
+    }
+    out
+}
+
+/// Feeds 10 ms at a time, as Windows hands it over, and keeps what comes out at the clock's places.
+priv fn through(mut v: Voice, seconds: u64, noise: f32, clicks: f32) -> Vec<f32> {
+    let h = Hiss {}
+    let heard: Vec<f32> = Vec.filled(seconds * 48_000, 0.0f32)
+    for p in 0..seconds * 100 {
+        let (at, out) = v.feed((p * 480).to_i64(), noisy(mut h, p * 480, 480, noise, clicks))
+        for i in 0..out.len() / 2 {
+            let t = at + i.to_i64()
+            if t >= 0 && t.to_u64() < heard.len() { heard[t.to_u64()] += out[i * 2] }
+        }
+    }
+    heard
+}
+
+priv fn loudness_of(x: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for s in x { sum += s * s }
+    std.f32.sqrt(sum / x.len().to_f32())
+}
+
+test "without cleaning the sound is only made louder or quieter" {
+    let v = Voice {}
+    let (at, out) = v.feed(100, [0.5, -0.5, 0.25, 0.0])
+    assert at == 100 && out == [0.5, -0.5, 0.25, 0.0]
+    v.gain = 2.0
+    let heard = through(mut v, 1, 0.2, 0.0)
+    let again = through(mut Voice {}, 1, 0.2, 0.0)
+    assert std.f32.abs(heard[40_000] - again[40_000] * 2.0) < 0.0001
+}
+
+test "noise and the clicks of keys are taken out" {
+    let heard = through(mut Voice { clean: true }, 3, 0.02, 0.3)
+    let before = loudness_of(through(mut Voice {}, 3, 0.02, 0.3)[96_000..144_000])
+    // At least 20 dB quieter.
+    assert loudness_of(heard[96_000..144_000]) < before * 0.1
+}
+
+test "a jump in the clock starts afresh, and the sound lands where it was heard" {
+    let v = Voice { clean: true }
+    let h = Hiss {}
+    let _ = v.feed(0, noisy(mut h, 0, 4800, 0.1, 0.0))
+    let (at, out) = v.feed(1_000_000, noisy(mut h, 0, 4800, 0.1, 0.0))
+    assert at == 1_000_000 - (2 * DENOISE_FRAME).to_i64() && out.len() == 4800 * 2
+}

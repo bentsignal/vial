@@ -37,6 +37,9 @@ pub shareable extern service Api {
     fn disk_room(@ptr dir: [u16], mut free: u64, total: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
     fn file_attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
     fn copy_file(@ptr from: [u16], @ptr to: [u16], fail_if_there: i32) -> i32 = "CopyFileW";
+    fn create_file(@ptr path: [u16], access: u32, share: u32, sec: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn file_time(file: u64, mut created: u64, mut accessed: u64, mut written: u64) -> i32 = "GetFileTime";
+    fn set_file_time(file: u64, mut created: u64, mut accessed: u64, mut written: u64) -> i32 = "SetFileTime";
     fn local_time(@ptr mut out: [u16]) = "GetLocalTime";
     fn current_thread() -> u64 = "GetCurrentThread";
     fn thread_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
@@ -168,6 +171,7 @@ pub shareable extern service Api {
     fn mf_create_buffer(size: u32, mut out: u64) -> i32 = "MFCreateMemoryBuffer";
     fn mf_create_dxgi_manager(mut token: u32, mut out: u64) -> i32 = "MFCreateDXGIDeviceManager";
     fn mf_surface_buffer(@ptr iid: [Guid], surface: u64, sub: u32, bottom_up: i32, mut out: u64) -> i32 = "MFCreateDXGISurfaceBuffer";
+    fn mf_source_reader(@ptr url: [u16], attrs: u64, mut out: u64) -> i32 = "MFCreateSourceReaderFromURL";
     fn mft_enum(@ptr category: [Guid], flags: u32, @ptr input: [Guid], @ptr output: [Guid], attrs: u64, mut list: u64, mut count: u32) -> i32 = "MFTEnum2";
 }
 

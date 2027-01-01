@@ -17,10 +17,13 @@ namespace library
     pub tall: f32 = 1.0
     /// The button with words about it that the pointer is on.
     pub tip: Tip = .Nothing
+    /// What scrolls in the settings, which is measured once it is drawn.
+    pub content: ui.Id = ui.Id.none()
 }
 
 /// Buttons whose names alone could be mistaken for each other, and those with only a picture.
-@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable, Crop, Show, Delete, Save }
+/// `Send` is the Copy button of a clip: its card says how large the clip is, and has a smaller copy.
+@derive(Copy, Eq) pub enum Tip { Nothing, Copy, Stable, Send, Crop, Show }
 
 /// The header above the list.
 priv const TOP: f32 = 60.0

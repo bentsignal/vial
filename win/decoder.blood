@@ -2,9 +2,8 @@
 /// so that part of each can be encoded again. Pictures stay on the card.
 namespace win
 
-/// `MF_SOURCE_READER_FIRST_VIDEO_STREAM` and `MF_SOURCE_READER_ALL_STREAMS`.
+/// `MF_SOURCE_READER_FIRST_VIDEO_STREAM`. `ALL_STREAMS` is in `chime.blood`.
 priv const FIRST_VIDEO: u64 = 0xffff_fffc
-priv const ALL_STREAMS: u64 = 0xffff_fffe
 priv const GUID_NULL: Guid = Guid { lo: 0, hi: 0 }
 
 pub struct Decoder { reader: u64, manager: u64, scratch: u64, pub w: u32, pub h: u32 }
@@ -17,21 +16,6 @@ pub fn Decoded.close(p: Decoded) needs { Os, std.Unsafe } {
     release(p.texture)
     release(p.buffer)
     release(p.sample)
-}
-
-/// `MFCreateSourceReaderFromURL`, looked up when it is needed, so that the recorder never loads it.
-priv fn reader_from_url(path: str, attrs: u64) -> u64 needs { Os, std.Unsafe } fails { Error } {
-    let dll = some(Api.load_library(wide("mfreadwrite.dll").view_of()), "load mfreadwrite.dll")?
-    let name: Vec<u8> = []
-    name.push_str("MFCreateSourceReaderFromURL")
-    name.push(0)
-    let fp = some(Api.proc_address(dll, name.view_of()), "find MFCreateSourceReaderFromURL")?
-    let url = Api.text_new(wide(path).view_of())
-    let reader: u64 = 0
-    let hr = Call.out2(fp, url, attrs, mut reader)
-    Api.text_free(url)
-    ok(hr, "open the clip to read it")?
-    reader
 }
 
 /// Opens `path` to decode its pictures on `gpu`, as NV12.
@@ -48,9 +32,11 @@ pub fn Decoder.open(gpu: Gpu, path: str) -> Decoder needs { Os, std.Unsafe } fai
     let _ = set_unknown(attrs, MF_SOURCE_READER_D3D_MANAGER, manager)
     let _ = set_u32(attrs, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
     let _ = set_u32(attrs, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
-    let opened = try { Result<u64, Error>.Ok(reader_from_url(path, attrs)?) } catch { Error { what, hr } => .Err(Error { what, hr }) }
+    let reader: u64 = 0
+    let hr = Api.mf_source_reader(wide(path).view_of(), attrs, mut reader)
     release(attrs)
-    let reader = match move opened { .Ok(r) => r, .Err(e) => { release(manager); fail e } }
+    if hr < 0 { release(manager) }
+    ok(hr, "open the clip to read it")?
     let d = Decoder { reader, manager, scratch: zalloc(64), w: 0, h: 0 }
     let failed = try { d.choose()?; Option<Error>.None } catch { Error { what, hr } => .Some(Error { what, hr }) }
     if move failed is .Some(e) { d.close(); fail e }
@@ -68,8 +54,7 @@ priv fn Decoder.choose(mut d: Decoder) needs { Os, std.Unsafe } fails { Error } 
     let _ = set_guid(t, MF_MT_SUBTYPE, MFVideoFormat_NV12)
     let hr = Call.i3(method(r, IMFSourceReader_SetCurrentMediaType), r, FIRST_VIDEO, 0, t)
     release(t)
-    // HEVC and AV1 need Microsoft's extensions to be decoded.
-    ok(hr, "decode the clip")?
+    ok(hr, "decode the clip's video. HEVC and AV1 clips need their video extensions from the Microsoft Store")?
     d.measure()?
 }
 
