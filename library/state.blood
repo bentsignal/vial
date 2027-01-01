@@ -4,13 +4,13 @@ namespace library
 @derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds }
 
 /// The tabs of the settings.
-@derive(Copy, Eq) pub enum Tab { Hotkeys, Recording, Sound, Games, General, About }
+@derive(Copy, Eq) pub enum Tab { General, Hotkeys, Recording, Sound, Games, About }
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
+    Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Codec { v: clip.Codec }, Marks, OpenAfter, Notify
     Sound, Microphone, MicrophoneVolume { v: u32 }, NoiseSuppression, NoiseStrength { v: u32 }, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -55,7 +55,19 @@ pub enum Msg {
     MarkFrom
     MarkTo
     Trim
+    /// Asks how to make a smaller copy of the open clip, to copy and send.
+    Shrink
+    /// Its choices: a limit in megabytes or 0, lines or 0 for the most that fits, the frame rate, and
+    /// the quality without a limit.
+    ShrinkLimit { mb: u32 }
+    ShrinkLines { lines: u32 }
+    ShrinkFps { fps: u32 }
+    ShrinkQuality { v: u32 }
+    ShrinkNow
+    ShrinkCancel
     Copy
+    /// A press on the card of the Copy button, beside its button: nothing.
+    Rest
     /// In a dev build, copies to the released Vial's clips.
     ToStable
     Reveal
@@ -78,10 +90,19 @@ pub enum Msg {
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
     AddKey
+    /// Gives a hotkey a length of its own: shows its minutes and seconds, opens or closes one of them
+    /// (`MINUTES` or `SECONDS`), and picks from it.
+    OtherLength { index: u64 }
+    LengthMenu { index: u64, which: u8 }
+    LengthPick { index: u64, which: u8, value: u32 }
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
     PickFolder
     OpenFolder
+    /// Asks for a file to make number `which` of `clip.SOUNDS` of, goes back to Vial's own, or plays it.
+    PickSound { which: u64 }
+    VialSound { which: u64 }
+    TrySound { which: u64 }
     StreamDeck
     Check
     Update
@@ -130,7 +151,12 @@ pub struct Opened {
     pub to: f64
     pub broken: bool = false
     pub trimming: bool = false
+    /// While the part that is kept is being made ready to copy.
+    pub copying: bool = false
 }
+
+/// Whether less than the whole clip is kept.
+pub fn Opened.cut(o: Opened) -> bool { o.from > 0.0 || o.to < o.item.seconds }
 
 /// A clip that is being given a name, and the name so far. `here` when it is typed where the open
 /// clip's name is, and not in a question.
@@ -139,6 +165,14 @@ pub struct Naming {
     /// The name it was given, and the one it has without: the game's and when.
     pub given: str = "", pub plain: str = ""
 }
+
+/// A smaller copy of the open clip that is being chosen: what it is made from, and what was chosen.
+pub struct Shrinking { pub path: str, pub from: f64, pub to: f64, pub original: clip.Original, pub choice: clip.Shrink }
+/// A hotkey whose minutes and seconds are shown, though its length may be one of the usual, and which
+/// of them is open: `MINUTES`, `SECONDS` or 0.
+@derive(Copy, Eq) pub struct Length { pub index: u64, pub open: u8 = 0 }
+pub const MINUTES: u8 = 1
+pub const SECONDS: u8 = 2
 
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
@@ -152,6 +186,8 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
     pub minute: Option<u64> = .None
     /// How long the recording is that is being made.
     pub taping: Option<u64> = .None
+    /// The longest clip the Stream Deck's keys ask for, in seconds.
+    pub deck: u32 = 0
 }
 
 pub struct State {
@@ -187,9 +223,18 @@ pub struct State {
     pub filtering: bool = false
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
+    /// The smaller copy that is being chosen, the clip one is being made of, how far that is, in
+    /// thousandths, and the number of the last one asked for. It is chosen and made in the same question.
+    pub shrink: Option<Shrinking> = .None
+    pub making: str = ""
+    pub made: u64 = 0
+    pub shrinks: u64 = 0
     pub settings: clip.Settings
     /// The tab of the settings that is open.
-    pub tab: Tab = .Hotkeys
+    pub tab: Tab = .General
+    /// How far the settings are scrolled, and how tall they were when last drawn.
+    pub settings_scroll: f32 = 0.0
+    pub settings_tall: f32 = 0.0
     /// The formats the graphics card can record in, H.264 first.
     pub codecs: Vec<clip.Codec> = [.H264]
     /// The volume that `Mute` goes back to.
@@ -200,6 +245,7 @@ pub struct State {
     /// The hotkey that waits for its keys, and since when the recorder has let go of them.
     pub choosing: Option<u64> = .None
     pub let_go: i64 = 0
+    pub length: Option<Length> = .None
     pub displays: u32 = 1
     /// The main display's size.
     pub screen_w: u32 = 1920
@@ -233,6 +279,9 @@ pub struct State {
     pub tip_x: f32 = 0.0
     pub tip_y: f32 = 0.0
     pub tip_pressed: bool = false
+    /// Where the Copy button of a clip is, for its card to stand on, and how large what it copies is.
+    pub anchor: ui.Rect = ui.Rect.zero()
+    pub tip_bytes: u64 = 0
     pub version: str = ""
     pub release: Option<Release> = .None
     /// Which dev build this is, if it is one.
@@ -395,15 +444,20 @@ priv fn State.moved(mut s: State, old: str, new: str) {
 
 /// Handles one message.
 pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if msg is .Rest { return }
     let targets = s.targets()
     s.menu = .None
+    // A list of minutes or seconds closes when anything else is pressed.
+    if !(msg is .LengthMenu { .. }) { if s.length is .Some(l) { s.length = .Some(Length { index: l.index }) } }
     s.tip = .Nothing
     s.tip_pressed = true
-    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
+    // What the hotkey does can be chosen before its keys, while they are waited for.
+    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) && hotkey_of(msg) != s.choosing { s.stop_choosing() }
     match msg {
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            s.length = .None
             // Going away from a name that is typed above the clip keeps it.
             if s.naming is .Some(n) { if n.here { s.name_now() } }
             s.naming = .None
@@ -411,24 +465,25 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.selected = []
             s.page = page
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.looked = 0 }
+            if page == .Settings { s.listen(); s.looked = 0; s.settings_scroll = 0.0 }
             if page == .Builds { s.look_for_builds(d) }
         }
-        .ToTab(tab) => s.tab = tab
+        .ToTab(tab) => { s.tab = tab; s.settings_scroll = 0.0 }
         .Toggle(index) => s.toggle(index)
         .SelectTo(index) => s.select_to(index)
         .SelectAll => { s.selected = []; for i in s.items { s.selected.push(i.path.clone()) } }
         .SelectNone => s.selected = []
         .CloseMenu => {}
         .Open(index) => if index < s.items.len() { s.open_item(d, s.items[index].clone()) }
-        .Scroll(by) => s.scroll = std.num.clamp(s.scroll + by, 0.0, s.seen.most)
+        // The settings scroll apart from the list of clips.
+        .Scroll(by) => { let at = std.num.clamp(s.scrolled() + by, 0.0, s.seen.most); s.scroll_to(at) }
         .Grab(y) => {
-            let (from, to) = s.seen.grip(s.scroll)
+            let (from, to) = s.seen.grip(s.scrolled())
             // Beside the grip: it comes to the pointer.
             s.held = if y >= from && y <= to { y - from } else { (to - from) / 2.0 }
-            s.scroll = s.seen.scroll_at(y - s.held)
+            s.scroll_to(s.seen.scroll_at(y - s.held))
         }
-        .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
+        .Drag(y) => s.scroll_to(s.seen.scroll_at(y - s.held))
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
         .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
@@ -436,7 +491,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
         }
-        .Copy => if targets.len() > 0 {
+        // A trimmed clip is copied as it is trimmed.
+        .Copy => if s.open is .Some(o) && o.item.video && o.cut() {
+            if !o.copying {
+                d.add(.CopyCut { path: o.item.path.clone(), from: o.from, to: o.to })
+                s.waiting += 1
+                s.with_open { mut o => o.copying = true }
+            }
+        } else if targets.len() > 0 {
             let picture = targets.len() == 1 && std.text.ascii_lower_str(targets[0]).ends_with(".png")
             let png: Vec<u8> = if !picture { [] } else { try { std.sys.Fs.read(targets[0])? } catch { std.sys.IoError { .. } => [] } }
             let copied = if targets.len() == 1 { "Copied" } else { "Copied ${targets.len()} files" }
@@ -453,9 +515,47 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
         }
         .Keep => s.doomed = []
+        .Shrink => if s.making.len() == 0 {
+            let .Some(o) = s.open else { return }
+            if !o.item.video { return }
+            if original(o.item.path, o.from, o.to) is .Some(original) {
+                s.shrink = .Some(Shrinking { path: o.item.path.clone(), from: o.from, to: o.to, original, choice: s.settings.shrink })
+                s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
+            } else { s.say("This clip cannot be made smaller") }
+        }
+        .Rest => {}
+        .ShrinkLimit(mb) => s.choose_shrink({ mut c => c.limit = mb })
+        .ShrinkLines(lines) => s.choose_shrink({ mut c => c.lines = lines })
+        .ShrinkFps(fps) => s.choose_shrink({ mut c => c.fps = fps })
+        .ShrinkQuality(v) => s.choose_shrink({ mut c => c.quality = v })
+        // Stops the copy that is being made, too.
+        .ShrinkCancel => {
+            s.shrink = .None
+            if s.making.len() > 0 { s.making = ""; d.inbox.with { mut i => i.going = 0 } }
+        }
+        .ShrinkNow => {
+            let .Some(k) = s.shrink else { return }
+            let plan = k.original.plan(k.choice)
+            if !plan.fits || s.making.len() > 0 { return }
+            s.settings.shrink = k.choice
+            s.save_settings()
+            s.shrinks += 1
+            let id = s.shrinks
+            d.inbox.with { mut i => i.going = id; i.shrunk = 0 }
+            d.add(.Shrink { path: k.path.clone(), from: k.from, to: k.to, plan, limit: k.choice.limit, id })
+            s.waiting += 1
+            s.making = k.path.clone()
+            s.made = 0
+        }
         .Find(text) => { s.query = text.clone(); s.scroll = 0.0; s.refilter(); s.blink_at = s.now }
         // The field takes them when it is drawn: `main` does it.
         .Search | .Rename => {}
+        .OtherLength(index) => if index < s.settings.hotkeys.len() { s.length = .Some(Length { index }) }
+        .LengthMenu { index, which } => {
+            let open = if s.length is .Some(l) { l.index == index && l.open == which } else { false }
+            s.length = .Some(Length { index, open: if open { 0 } else { which } })
+        }
+        .LengthPick { index, which, value } => s.pick_length(index, which, value)
         .Name(change) => if std.mem.take(mut s.naming) is .Some(n) { let m = move n; let _ = m.field.apply_change(change.clone()); s.naming = .Some(move m); s.blink_at = s.now }
         .NameNow => s.name_now()
         .KeepName => s.naming = .None
@@ -478,7 +578,6 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => { s.settings.open_after = !s.settings.open_after; s.settings.open_after_asked = true }
                 .Notify => { s.settings.notify = !s.settings.notify; s.settings.notify_asked = true }
-                .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
                 .Mbps(v) => s.settings.mbps = v
@@ -496,26 +595,27 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Builds => { s.settings.builds = !s.settings.builds; if s.settings.builds { s.look_for_builds(d) } }
                 .Display(v) => s.settings.display = v
                 .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
+                    if s.length is .Some(l) { if l.index == index { s.length = .None } }
                     let h = s.settings.hotkeys[index]
                     h.record = seconds == RECORD
                     h.mark = seconds == MARK
                     if h.saves() { h.seconds = seconds }
                     s.settings.hotkeys[index] = h
                 }
-                .KeyGone(index) => s.drop_hotkey(index)
+                .KeyGone(index) => { s.drop_hotkey(index); s.length = .None }
             }
             s.save_settings()
         }
-        .ChooseKey(index) => {
-            let same = s.choosing == .Some(index)
-            s.stop_choosing()
-            if !same { s.start_choosing(index) }
-        }
+        // Pressed again while it waits, it goes on waiting: Escape or a click elsewhere stops it.
+        .ChooseKey(index) => if s.choosing != .Some(index) { s.stop_choosing(); s.start_choosing(index) }
         .AddKey => {
+            // One that has no keys yet is given them first.
+            for i in 0..s.settings.hotkeys.len() { if s.settings.hotkeys[i].key == 0 { s.stop_choosing(); s.start_choosing(i); return } }
             // Another length than the ones there are.
             let seconds: u32 = 30
             for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n && h.saves() }) { seconds = n; break } }
             s.settings.hotkeys.push(clip.Hotkey { seconds })
+            s.save_settings()
             s.start_choosing(s.settings.hotkeys.len() - 1)
         }
         .PickMicrophone(index) => {
@@ -526,6 +626,12 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             let folder = win.pick_folder(win.Api.foreground_window())
             if folder.len() > 0 { s.settings.folder = folder; s.save_settings(); s.rescan(d) }
         }
+        .PickSound(which) => {
+            let from = win.pick_sound(s.window, "Pick a sound for: ${clip.SOUNDS[which]}")
+            if from.len() > 0 { d.add(.Sound { which, from }); s.waiting += 1 }
+        }
+        .VialSound(which) => s.use_sound(which, "")
+        .TrySound(which) => { let _ = win.ask(win.ASK_SOUND, 0, which) }
         .OpenFolder => { let f = s.folder(); let _ = try { std.sys.Fs.make_dir_all(f)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(f, "") }
         .StreamDeck => {
             let plugin = "${win.folder_of(win.program_path())}\\Vial.streamDeckPlugin"
@@ -568,6 +674,16 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
     }
 }
 
+priv fn State.choose_shrink(mut s: State, f: |mut clip.Shrink| -> ()) {
+    // What is being made stays what was chosen.
+    if s.making.len() > 0 { return }
+    if std.mem.take(mut s.shrink) is .Some(k) {
+        let m = move k
+        f(mut m.choice)
+        s.shrink = .Some(move m)
+    }
+}
+
 priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
     if std.mem.take(mut s.open) is .Some(open) {
         let o = move open
@@ -575,6 +691,24 @@ priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
         s.open = .Some(move o)
     }
 }
+
+/// Sets the minutes or the seconds of the hotkey whose length is shown. A clip is at least
+/// `SHORTEST` and at most `clip.LONGEST_CLIP`.
+priv fn State.pick_length(mut s: State, index: u64, which: u8, value: u32) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if index >= s.settings.hotkeys.len() { return }
+    s.length = .Some(Length { index })
+    let h = s.settings.hotkeys[index]
+    let now = if h.saves() && h.seconds > 0 { h.seconds } else { 30 }
+    let (minutes, seconds) = if which == MINUTES { (value, now % 60) } else { (now / 60, value) }
+    h.record = false
+    h.mark = false
+    h.seconds = std.num.clamp(minutes * 60 + seconds, SHORTEST, clip.LONGEST_CLIP)
+    s.settings.hotkeys[index] = h
+    s.save_settings()
+}
+
+/// The shortest clip a hotkey saves.
+pub const SHORTEST: u32 = 5
 
 priv fn State.drop_hotkey(mut s: State, index: u64) {
     let left: Vec<clip.Hotkey> = []
@@ -588,13 +722,24 @@ priv fn State.start_choosing(mut s: State, index: u64) needs { win.Os } {
     choose_key(s.window, true)
 }
 
-/// Stops waiting for keys. A hotkey that never got any goes.
+/// The hotkey a message changes what it does.
+priv fn hotkey_of(msg: Msg) -> Option<u64> {
+    match msg {
+        .Set(change) => if change is .KeyDoes { index, .. } { .Some(index) } else { .None }
+        .OtherLength(index) => .Some(index)
+        .LengthMenu { index, .. } => .Some(index)
+        .LengthPick { index, .. } => .Some(index)
+        _ => .None
+    }
+}
+
+/// Stops waiting for keys. A hotkey that has none yet stays, to be given them later or removed:
+/// nothing that was chosen for it is lost.
 priv fn State.stop_choosing(mut s: State) needs { win.Os } {
-    let .Some(index) = s.choosing else { return }
+    if s.choosing.is_none() { return }
     s.choosing = .None
     s.dirty = true
     choose_key(s.window, false)
-    if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 { s.drop_hotkey(index) }
     let _ = win.ask(win.ASK_KEYS, 0, 0)
 }
 
@@ -644,6 +789,22 @@ pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     s.settle = 0
     s.save_settings()
     if s.settle_sound is .Some(which) { let _ = win.ask(win.ASK_SOUND, 0, which) }
+}
+
+/// Plays `file` for number `which` of `clip.SOUNDS` from now on, or Vial's own if it is empty, and lets
+/// it be heard. The one before goes, if it was this Vial's and nothing else plays it.
+priv fn State.use_sound(mut s: State, which: u64, move file: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let old = s.settings.sound_file(which)
+    s.settings.set_sound_file(which, file)
+    s.save_settings()
+    let _ = win.ask(win.ASK_SOUND, 0, which)
+    // In a folder of its own there: `make_sound`.
+    let mine = win.folder_of(win.folder_of(old)) == win.sounds_folder()
+    let used = false
+    for n in 0..clip.SOUNDS.len() { if s.settings.sound_file(n) == old { used = true } }
+    if mine && !used {
+        let _ = try { std.sys.Fs.remove_tree(win.folder_of(old))?; true } catch { std.sys.IoError { .. } => false }
+    }
 }
 
 priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -707,21 +868,24 @@ pub fn State.patience(s: State) -> u64 {
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
 }
 
-/// How long the pointer rests on a button before its words show.
+/// How long the pointer rests on a button before its words show. The card of a clip's Copy button
+/// shows sooner, because it has something to press, yet not as the pointer only goes past.
 priv const TIP_WAIT: i64 = clip.SECOND * 3 / 5
+priv const CARD_WAIT: i64 = clip.SECOND * 3 / 20
 
 priv fn State.tip_waits(s: State) -> bool { s.tip_on != .Nothing && s.tip == .Nothing && !s.tip_pressed }
 
 /// Shows the words of the button the pointer rests on, or stops.
-priv fn State.tips(mut s: State) needs { win.Os } {
+priv fn State.tips(mut s: State) needs { win.Os, std.sys.Fs } {
     let on = s.seen.tip
     if on != s.tip_on {
         s.tip_on = on
         s.tip_since = s.now
         s.tip_pressed = false
         if s.tip != .Nothing { s.tip = .Nothing; s.dirty = true }
-    } else if s.tip_waits() && s.now - s.tip_since > TIP_WAIT {
+    } else if s.tip_waits() && s.now - s.tip_since > if on == .Send { CARD_WAIT } else { TIP_WAIT } {
         s.tip = on
+        if on == .Send { if s.open is .Some(o) { s.tip_bytes = if o.cut() { cut_bytes(o.item.path, o.from, o.to) } else { o.item.bytes } } }
         let (x, y) = pointer(s.window)
         s.tip_x = x
         s.tip_y = y
@@ -756,10 +920,11 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
             s.listen()
         }
     }
-    let (done, fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0) }
+    let (done, fetched, pictures, made) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.shrunk) }
     s.pictures = pictures
-    if fetched != s.fetched || done.len() > 0 { s.dirty = true }
+    if fetched != s.fetched || done.len() > 0 || made / 10 != s.made / 10 { s.dirty = true }
     s.fetched = fetched
+    s.made = made
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
@@ -782,6 +947,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
         r.taken = p.get(.Taken)
+        r.deck = p.get(.Deck).to_u32()
         // It changes all the time, and only the settings show it.
         let held = p.get(.Seconds)
         if s.page == .Settings && held >= 10 { r.minute = .Some(p.get(.Bytes) * 60 / held / 1_000_000) }
@@ -844,7 +1010,17 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 }
             }
         }
+        .CutReady(path) => {
+            s.with_open { mut o => o.copying = false }
+            s.say(if win.copy_files([path], []) { "Copied the trimmed part" } else { "Windows would not let the clipboard go. Try again." })
+        }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
+        // Not one that was stopped.
+        .Shrunk { path, bytes } => if s.making.len() > 0 {
+            s.making = ""
+            s.shrink = .None
+            s.say(if win.copy_files([path], []) { "Copied, ${size_name(bytes)}. Paste it anywhere." } else { "Windows would not let the clipboard go. Try again." })
+        }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Vial is up to date" }) }
             // Not in the place of one that is being fetched.
@@ -859,10 +1035,12 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             else if copied == 0 { if there == 1 { "It is in stable already" } else { "They are in stable already" } }
             else if copied + there == 1 { "Copied to stable" } else { "Copied ${copied + there} files to stable" }
         )
+        .Sound { which, file } => s.use_sound(which, file.clone())
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }
-        .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false }); s.say(why) }
+        .NotShrunk(why) => if s.making.len() > 0 { s.making = ""; s.shrink = .None; s.say(why) }
+        .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false; o.copying = false }); s.say(why) }
     }
 }
 
@@ -946,6 +1124,7 @@ pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
+    s.shrink = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         if o.player is .Some(p) { p.close() }
@@ -1031,3 +1210,8 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true }
     }
 }
+
+/// How far what is on show is scrolled: the settings, or the list of clips.
+priv fn State.scrolled(s: State) -> f32 { if s.page == .Settings { s.settings_scroll } else { s.scroll } }
+
+priv fn State.scroll_to(mut s: State, at: f32) { if s.page == .Settings { s.settings_scroll = at } else { s.scroll = at } }

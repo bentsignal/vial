@@ -1,0 +1,190 @@
+/// Smaller copies of clips, to send where files may only be so large. The picture is made again on the
+/// graphics card at the size, frame rate and bitrate chosen; the sound is copied as it is, and so are
+/// the marks. The original is not touched.
+namespace library
+
+pub struct ShrinkError { pub why: str }
+
+/// Tries at most this often to come in under a limit.
+priv const TRIES: u32 = 3
+/// How much faster than it plays a copy is made at most, so that the recording, which shares the
+/// graphics card's encoder, never waits for it.
+priv const PACE: i64 = 6
+
+/// What a smaller copy of `path` from `from` to `to` seconds starts from, if it can be made.
+pub fn original(path: str, from: f64, to: f64) -> Option<clip.Original> needs { std.sys.Fs } {
+    let m = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        clip.parse(read_moov(fd)?)?
+    } catch { std.sys.IoError { .. } | clip.BadMovie { .. } => return .None }
+    let video = m.streams[0]
+    if video.width == 0 || video.height == 0 { return .None }
+    let frames: u64 = 0
+    for c in video.chunks { frames += c.samples.len() }
+    let (a, b) = (ticks(from), ticks(to))
+    let sound: u64 = 0
+    if m.streams.len() > 1 { for c in m.streams[1].chunks { for f in c.samples { if f.at >= a && f.at < b { sound += f.size.to_u64() } } } }
+    .Some(clip.Original { width: video.width, height: video.height, fps: clip.rate_of(frames, m.to.to_f64() / 10_000_000.0), seconds: to - from, sound })
+}
+
+priv fn ticks(seconds: f64) -> i64 { (seconds * 10_000_000.0).to_i64() }
+
+/// Saves the part of `path` from `from` to `to` seconds as a smaller copy in `folder`, for the
+/// clipboard, as `plan` says, and under `limit` megabytes if that is not 0. `going` hears how far it
+/// is, from 0 to 1, and says whether to go on.
+pub fn shrink(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, folder: str, going: |f64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError } {
+    try { shrink_file(path, from, to, plan, limit, folder, going)? } catch {
+        ShrinkError { why } => fail ShrinkError { why }
+        clip.BadMovie { why } => fail ShrinkError { why: "This file cannot be made smaller: ${why}" }
+        win.Error { what, hr } => fail ShrinkError { why: "Could not ${win.Error { what, hr }.text()}" }
+        std.sys.IoError { .. } => fail ShrinkError { why: "Could not write the smaller copy. Is the disk full?" }
+    }
+}
+
+priv fn shrink_file(path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, folder: str, going: |f64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError, clip.BadMovie, win.Error, std.sys.IoError } {
+    let source = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let whole = clip.parse(read_moov(source)?)?
+    // Made apart, so that what is on the clipboard stays until there is something in its place.
+    let making = "${folder}\\making"
+    std.sys.Fs.make_dir_all(making)?
+    let part = "${making}\\copy.part"
+    let pictures = "${making}\\video.part"
+    let made = try {
+        Result<str, ShrinkError>.Ok(make(source, whole, path, ticks(from), ticks(to), plan, limit, part, pictures, going)?)
+    } catch {
+        ShrinkError { why } => .Err(ShrinkError { why })
+        clip.BadMovie { why } => .Err(ShrinkError { why: "This file cannot be made smaller: ${why}" })
+        win.Error { what, hr } => .Err(ShrinkError { why: "Could not ${win.Error { what, hr }.text()}" })
+        std.sys.IoError { .. } => .Err(ShrinkError { why: "Could not write the smaller copy. Is the disk full?" })
+    }
+    remove_quietly(pictures)
+    match move made {
+        .Ok(_) => { let new = copy_place(path, folder)?; std.sys.Fs.rename(part, new)?; new }
+        .Err(e) => { remove_quietly(part); fail e }
+    }
+}
+
+priv fn remove_quietly(path: str) needs { std.sys.Fs } { let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
+
+/// Makes the copy at `part`, with its pictures in `pictures` meanwhile, and says where.
+priv fn make(source: std.os.Fd, whole: clip.Movie, path: str, from: i64, to: i64, plan: clip.Plan, limit: u32, part: str, pictures: str, going: |f64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError, clip.BadMovie, win.Error, std.sys.IoError } {
+    let lead = if whole.streams[0].chunks.len() == 0 { 0i64 } else { std.num.max(0 - whole.streams[0].chunks[0].start, 0) }
+    let p = plan
+    for attempt in 0..TRIES {
+        let video = encode(path, whole.streams[0].width, whole.streams[0].height, from, to, lead, p, pictures, going)?
+        if video.chunks.len() == 0 || video.config.len() == 0 { fail ShrinkError { why: "There are no pictures in this part of the clip" } }
+        let start = video.chunks[0].start
+        let m = clip.Movie { from: start, to, marks: whole.marks.clone(), place: whole.place.clone() }
+        m.streams.push(move video)
+        if whole.streams.len() > 1 { m.streams.push(whole.streams[1].clone()) }
+        // Sound from the first picture on, so that the two start together.
+        let movie = (move m).cut(start, to)
+        if movie.streams.len() > 1 { if movie.streams[1].chunks.len() == 0 { movie.streams.truncate(1) } }
+        let order = movie.order()
+        let header = movie.header(order)
+        let bytes = header.len()
+        for s in movie.streams { for c in s.chunks { bytes += c.bytes } }
+        if limit > 0 && bytes > limit.to_u64() * clip.MEGABYTE {
+            if attempt + 1 < TRIES { p.kbps = clip.retry_kbps(p, limit, bytes); continue }
+            fail ShrinkError { why: "It did not fit under ${limit} MB. Try a smaller size or fewer frames, or trim it." }
+        }
+        let frames = std.sys.Fs.open(pictures, .Read)?
+        defer std.sys.Fs.close_quiet(move frames)
+        let out = std.sys.Fs.open(part, .Truncate)?
+        defer std.sys.Fs.close_quiet(move out)
+        std.sys.Fs.write_all(out, header)?
+        for place in order {
+            let c = movie.streams[place.stream].chunks[place.chunk]
+            let data = if c.silent { clip.silence(c.samples.len()) } else if place.stream == 0 { read_part(frames, c.offset, c.bytes)? } else { read_part(source, c.offset, c.bytes)? }
+            std.sys.Fs.write_all(out, data)?
+        }
+        return part.clone()
+    }
+    fail ShrinkError { why: "It did not fit" }
+}
+
+/// Decodes the part from `from` to `to` and encodes it again as `plan` says, into the file `pictures`.
+/// Gives the stream, whose chunks are where they are in that file.
+priv fn encode(path: str, w: u32, h: u32, from: i64, to: i64, lead: i64, plan: clip.Plan, pictures: str, going: |f64| -> bool) -> clip.Stream needs { win.Os, std.Unsafe, std.sys.Fs } fails { ShrinkError, win.Error, std.sys.IoError } {
+    let gpu = win.Gpu.open()?
+    defer gpu.close()
+    gpu.humble()
+    let decoder = win.Decoder.open(gpu, path)?
+    defer decoder.close()
+    let step = clip.SECOND / plan.fps.to_i64()
+    // Times go to the encoder from a second before the start, so none is below 0.
+    let encoder = win.Encoder.open_kbps(gpu, plan.width, plan.height, plan.fps, plan.kbps, .H264, from - clip.SECOND)?
+    defer encoder.close()
+    let scaler = win.Scaler.open(gpu, w, h, plan.width, plan.height, plan.fps, true)?
+    defer scaler.close()
+    scaler.from_video()
+    let views: Vec<u64> = []
+    for t in encoder.surfaces() { views.push(scaler.target(t)?) }
+    let targets = move views
+    defer release_all(targets)
+
+    let out = std.sys.Fs.open(pictures, .Truncate)?
+    defer std.sys.Fs.close_quiet(move out)
+    let stream = clip.Stream { media: .Video, width: plan.width, height: plan.height, codec: .H264 }
+    let params: Vec<Vec<u8>> = []
+    let written: u64 = 0
+    // Windows' Sleep waits up to 16 ms, many times what a picture takes.
+    let timer = win.Api.create_timer(0, 0, 2, 0x1f_0003)
+    defer { let _ = win.Api.close(timer) }
+    decoder.seek(from + lead)?
+    let due = from
+    let sent: i64 = 0
+    let began = win.now()
+    loop {
+        let .Some(f) = decoder.next()? else { break }
+        let at = f.at - lead
+        if at >= to { f.close(); break }
+        // Before the start, or a picture too many for the frame rate.
+        if at < from - step / 2 || at + step / 4 < due { f.close(); continue }
+        due = std.num.max(due + step, at + step / 2)
+        while !encoder.ready() {
+            keep(encoder.poll()?, mut stream, mut params, out, mut written)?
+            if !encoder.ready() { nap(timer, 5_000) }
+        }
+        let drawn = try { scaler.draw_slice(f.texture, f.slice, targets[encoder.next()])?; Option<win.Error>.None } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
+        f.close()
+        if move drawn is .Some(e) { fail e }
+        encoder.send(encoder.next(), std.num.max(at, from), step)?
+        keep(encoder.poll()?, mut stream, mut params, out, mut written)?
+        sent += 1
+        if !going((at - from).to_f64() / std.num.max(to - from, 1).to_f64()) { fail ShrinkError { why: "Stopped" } }
+        // Not faster than PACE times as it plays.
+        let ahead = sent * step / PACE - (win.now() - began)
+        if ahead > 10_000 { nap(timer, ahead) }
+    }
+    keep(encoder.drain()?, mut stream, mut params, out, mut written)?
+    stream.config = clip.Codec.H264.config(params)
+    move stream
+}
+
+priv fn release_all(objects: Vec<u64>) needs { win.Os, std.Unsafe } { for o in objects { win.release(o) } }
+
+/// Waits `ticks` of 100 ns on `timer`, a high-resolution one.
+priv fn nap(timer: u64, ticks: i64) needs { win.Os } {
+    let due: i64 = 0 - ticks
+    if timer == 0 || win.Api.set_timer(timer, mut due, 0, 0, 0, 0) == 0 { win.Api.sleep(std.num.max(ticks / 10_000, 1).to_u32()); return }
+    let _ = win.Api.wait(timer, 100)
+}
+
+/// Writes encoded frames to `out`, and notes where they are. A chunk starts at each keyframe.
+priv fn keep(packets: Vec<win.Packet>, mut s: clip.Stream, mut params: Vec<Vec<u8>>, out: std.os.Fd, mut written: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for p in packets {
+        if s.chunks.len() == 0 && !p.key { continue }
+        let bytes: Vec<u8> = Vec.with_capacity(p.bytes.len())
+        clip.append_frame(p.bytes, .H264, mut bytes, mut params)
+        if bytes.len() == 0 { continue }
+        if p.key || s.chunks.len() == 0 { s.chunks.push(clip.Chunk { start: p.at, samples: [], bytes: 0, offset: written }) }
+        let last = s.chunks.len() - 1
+        s.chunks[last].samples.push(clip.Sample { at: p.at, size: bytes.len().to_u32() })
+        s.chunks[last].bytes += bytes.len()
+        std.sys.Fs.write_all(out, bytes)?
+        written += bytes.len()
+    }
+}

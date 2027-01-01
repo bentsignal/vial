@@ -1,4 +1,4 @@
-/// What Explorer offers: thumbnails, the recycle bin, the clipboard and the folder picker.
+/// What Explorer offers: thumbnails, the recycle bin, the clipboard and the file picker.
 namespace win
 
 pub struct Picture { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
@@ -97,13 +97,42 @@ pub fn reveal(path: str) needs { Os } {
     open_path("explorer.exe", "/select,\"${path}\"")
 }
 
+/// `s` as NUL-terminated UTF-16 in memory of its own, for `mem_free`.
+priv fn in_memory(s: str) -> u64 needs { Os, std.Unsafe } {
+    let n = wide(s).len()
+    let p = zalloc(n * 2)
+    put_wide(p, s, n)
+    p
+}
+
 /// Asks for a folder. Empty when the user changes their mind.
 pub fn pick_folder(owner: u64) -> str needs { Os, std.Unsafe } {
-    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the folder picker")? } catch { Error { .. } => return "" }
-    defer release(d)
     // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
-    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, 0x60)
-    if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return "" }
+    pick(owner, 0x60, "", [])
+}
+
+/// Asks for a file with sound in it. Empty when the user changes their mind.
+pub fn pick_sound(owner: u64, title: str) -> str needs { Os, std.Unsafe } {
+    // FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST
+    pick(owner, 0x1840, title, [("Sounds", "*.wav;*.mp3;*.m4a;*.aac;*.wma;*.flac;*.ogg;*.opus"), ("All files", "*.*")])
+}
+
+/// The file picker, with these FOS_ options, and kinds of file: each a name and its patterns.
+priv fn pick(owner: u64, options: u32, title: str, kinds: [(str, str)]) -> str needs { Os, std.Unsafe } {
+    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the file picker")? } catch { Error { .. } => return "" }
+    defer release(d)
+    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, options.to_u64())
+    // COMDLG_FILTERSPEC: two pointers, to the name and the patterns.
+    let held: Vec<u64> = [in_memory(title)]
+    for k in kinds { held.push(in_memory(k.0)); held.push(in_memory(k.1)) }
+    let specs = zalloc(held.len() * 8)
+    for i in 1..held.len() { wr64(specs, (i - 1) * 8, held[i]) }
+    if kinds.len() > 0 { let _ = Call.i2(method(d, IFileOpenDialog_SetFileTypes), d, kinds.len(), specs) }
+    if title.len() > 0 { let _ = Call.i1(method(d, IFileOpenDialog_SetTitle), d, held[0]) }
+    let shown = Call.i1(method(d, IFileOpenDialog_Show), d, owner) == 0
+    Api.mem_free(specs)
+    for p in held { Api.mem_free(p) }
+    if !shown { return "" }
     let item: u64 = 0
     if Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item) < 0 { return "" }
     let name: u64 = 0

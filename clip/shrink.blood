@@ -1,0 +1,168 @@
+/// Smaller copies of a clip, to send where files may only be so large. The original stays as it was.
+/// What the user chose comes to a size of picture, a frame rate and a bitrate: those that fill the
+/// room there is, or those of a quality when there is no limit.
+namespace clip
+
+/// What a copy is made of: the clip's picture, how long the part is that is kept, and the bytes of
+/// its sound, which is copied as it is.
+@derive(Copy, Eq) pub struct Original { pub width: u32, pub height: u32, pub fps: u32, pub seconds: f64, pub sound: u64 }
+
+/// What the user chose for a smaller copy, kept for the next one. `limit` is in megabytes, 0 for
+/// none; `lines` 0 for the most that fits; `fps` 0 for the clip's own; `quality` Low, Medium and High
+/// as 0 to 2, when there is no limit.
+@derive(std.Json, Copy, Eq)
+pub struct Shrink { pub limit: u32 = 25, pub lines: u32 = 0, pub fps: u32 = 0, pub quality: u32 = 1 }
+
+/// How a copy will look, from what each pixel gets.
+@derive(Copy, Eq) pub enum Look { Sharp, Good, Soft, Blocky }
+
+pub fn Look.name(l: Look) -> str { match l { .Sharp => "Sharp", .Good => "Good", .Soft => "A little soft", .Blocky => "Blocky" } }
+
+/// What a copy will be. `fits` is false when not even the smallest picture fits the limit.
+@derive(Copy, Eq) pub struct Plan { pub width: u32, pub height: u32, pub fps: u32, pub kbps: u32, pub bytes: u64, pub look: Look, pub fits: bool }
+
+/// The sizes of picture offered, in lines.
+pub const LINES: [u32; 6] = [2160, 1440, 1080, 720, 480, 360]
+/// The size limits offered, in megabytes: those of the places clips are sent to most.
+pub const LIMITS: [u32; 4] = [10, 25, 50, 100]
+
+/// What a megabyte is to the places that set limits. The smaller of the two counts.
+pub const MEGABYTE: u64 = 1_000_000
+/// Below this the picture falls apart, whatever its size.
+priv const LEAST_KBPS: u32 = 250
+/// What the index and the boxes take, besides the frames: a little for each of them.
+priv fn overhead(o: Original, fps: u32) -> u64 { 4096 + (o.seconds * (fps.to_f64() * 12.0 + 47.0 * 8.0)).to_u64() }
+/// Encoders miss what they are asked for by a little, so a copy aims below its limit.
+priv const AIM: f64 = 0.92
+
+/// Sharpness for each quality when there is no limit, in `bitrate`'s terms. High is what Vial
+/// records at High; the others are less, as fits something to send.
+priv fn sharpness(quality: u32) -> f64 { match quality { 0 => 5.0, 1 => 10.0, _ => 22.0 } }
+
+/// The sizes of picture there are for a clip: its own, and those below it.
+pub fn Original.lines(o: Original) -> Vec<u32> {
+    let out: Vec<u32> = [o.height]
+    for l in LINES { if l < o.height - o.height / 20 { out.push(l) } }
+    out
+}
+
+/// The frame rates there are for a clip: its own, and 60 and 30 when they are less.
+pub fn Original.rates(o: Original) -> Vec<u32> {
+    let out: Vec<u32> = [o.fps]
+    for f in [60u32, 30] { if f < o.fps - o.fps / 20 { out.push(f) } }
+    out
+}
+
+/// `lines` of a picture with the clip's shape, in even numbers.
+pub fn Original.scaled(o: Original, lines: u32) -> (u32, u32) {
+    if lines >= o.height || o.height == 0 { return (o.width & 0xffff_fffe, o.height & 0xffff_fffe) }
+    let w = (o.width.to_u64() * lines.to_u64() / o.height.to_u64()).to_u32()
+    (std.num.max(w + 1 & 0xffff_fffe, 2), lines & 0xffff_fffe)
+}
+
+/// How a bitrate looks at this size and rate, against what Vial records at High.
+pub fn look_of(kbps: u32, w: u32, h: u32, fps: u32) -> Look {
+    let high = bitrate(w, h, fps, .H264, 22.0).to_f64() * 1000.0
+    let r = kbps.to_f64() / high
+    if r >= 0.6 { .Sharp } else if r >= 0.3 { .Good } else if r >= 0.15 { .Soft } else { .Blocky }
+}
+
+/// What a copy comes to.
+pub fn Original.plan(o: Original, c: Shrink) -> Plan {
+    let fps = if c.fps == 0 || c.fps > o.fps { o.fps } else { c.fps }
+    let seconds = std.num.max(o.seconds, 0.1)
+    if c.limit == 0 {
+        let (w, h) = o.scaled(if c.lines == 0 { o.height } else { c.lines })
+        let kbps = bitrate(w, h, fps, .H264, sharpness(c.quality)) * 1000
+        let bytes = (kbps.to_f64() * 125.0 * seconds).to_u64() + o.sound + overhead(o, fps)
+        return Plan { width: w, height: h, fps, kbps, bytes, look: look_of(kbps, w, h, fps), fits: true }
+    }
+    let room = (c.limit.to_u64() * MEGABYTE).to_f64() * AIM - o.sound.to_f64() - overhead(o, fps).to_f64()
+    let budget = std.num.max(room / 125.0 / seconds, 0.0)
+    // The most that looks good, or failing that the smallest.
+    let lines = c.lines
+    if lines == 0 {
+        let sizes = o.lines()
+        lines = sizes[sizes.len() - 1]
+        for l in sizes {
+            let (w, h) = o.scaled(l)
+            if look_of(budget.to_u32(), w, h, fps) != .Soft && look_of(budget.to_u32(), w, h, fps) != .Blocky { lines = l; break }
+        }
+    }
+    let (w, h) = o.scaled(lines)
+    // More than High at this size gains nothing that can be seen.
+    let kbps = std.num.min(budget, bitrate(w, h, fps, .H264, 22.0).to_f64() * 1000.0).to_u32()
+    let bytes = (kbps.to_f64() * 125.0 * seconds).to_u64() + o.sound + overhead(o, fps)
+    Plan { width: w, height: h, fps, kbps, bytes, look: look_of(kbps, w, h, fps), fits: kbps >= LEAST_KBPS }
+}
+
+/// The bitrate to try again with after a copy came out `bytes` large, over its limit.
+pub fn retry_kbps(p: Plan, limit: u32, bytes: u64) -> u32 {
+    let k = (limit.to_u64() * MEGABYTE).to_f64() * AIM / std.num.max(bytes, 1).to_f64()
+    std.num.max((p.kbps.to_f64() * std.num.min(k, 0.97) * 0.97).to_u32(), LEAST_KBPS)
+}
+
+/// The frame rate of `frames` over `seconds`, as recorders round it.
+pub fn rate_of(frames: u64, seconds: f64) -> u32 {
+    if seconds <= 0.0 { return 60 }
+    let r = frames.to_f64() / seconds
+    let best: u32 = 60
+    for f in [24u32, 25, 30, 48, 50, 60, 90, 100, 120, 144, 165, 240] {
+        if std.f64.abs(f.to_f64() - r) < std.f64.abs(best.to_f64() - r) { best = f }
+    }
+    // A still desktop has few pictures: it was recorded at more than it shows.
+    std.num.max(best, 30)
+}
+
+priv fn sample_original() -> Original { Original { width: 1920, height: 1080, fps: 60, seconds: 30.0, sound: 720_000 } }
+
+test "a limit is filled, and never passed" {
+    let o = sample_original()
+    for limit in LIMITS {
+        let p = o.plan(Shrink { limit, lines: 0, fps: 0 })
+        assert p.fits && p.bytes <= limit.to_u64() * MEGABYTE && p.bytes > limit.to_u64() * MEGABYTE * 8 / 10 || p.look == .Sharp
+    }
+}
+
+test "the most that looks good is picked, and fewer frames buy more lines" {
+    let o = sample_original()
+    let at60 = o.plan(Shrink { limit: 25, lines: 0, fps: 60 })
+    let at30 = o.plan(Shrink { limit: 25, lines: 0, fps: 30 })
+    assert at60.height == 720 && at60.look == .Good
+    assert at30.height == 1080 && at30.fps == 30
+    let tiny = o.plan(Shrink { limit: 10, lines: 0, fps: 60 })
+    assert tiny.height == 480 && tiny.width == 854
+    // Chosen by hand, the picture is as big as asked, and blockier.
+    let big = o.plan(Shrink { limit: 10, lines: 1080, fps: 60 })
+    assert big.height == 1080 && big.look == .Blocky && big.fits
+}
+
+test "a clip too long for its limit does not fit" {
+    let o = Original { seconds: 1200.0, ..sample_original() }
+    assert !o.plan(Shrink { limit: 10 }).fits
+    assert o.plan(Shrink { limit: 0 }).fits
+}
+
+test "without a limit, the quality sets the size" {
+    let o = sample_original()
+    let low = o.plan(Shrink { limit: 0, quality: 0 })
+    let high = o.plan(Shrink { limit: 0, quality: 2 })
+    assert low.height == 1080 && low.bytes < high.bytes && high.look == .Sharp
+}
+
+test "sizes and rates follow the clip" {
+    let o = Original { width: 2560, height: 1440, fps: 120, seconds: 10.0, sound: 0 }
+    assert o.lines() == [1440, 1080, 720, 480, 360]
+    assert o.rates() == [120, 60, 30]
+    assert o.scaled(720) == (1280, 720)
+    let odd = Original { width: 1366, height: 768, fps: 30, seconds: 10.0, sound: 0 }
+    assert odd.lines() == [768, 720, 480, 360] && odd.rates() == [30]
+    assert odd.scaled(480) == (854, 480)
+    assert rate_of(1799, 30.0) == 60 && rate_of(3600, 30.0) == 120 && rate_of(100, 30.0) == 30
+}
+
+test "a copy that came out too large is made again smaller" {
+    let p = sample_original().plan(Shrink { limit: 10 })
+    let k = retry_kbps(p, 10, 10_400_000)
+    assert k < p.kbps * 9 / 10
+}

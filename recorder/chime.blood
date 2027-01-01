@@ -1,27 +1,57 @@
-/// The sounds that answer a press. They play when the press arrives, before anything is saved.
+/// The sounds that answer a press: Vial's own, or ones the user picked in their place. They play when the
+/// press arrives, before anything is saved.
 namespace recorder
-
-/// Copies of the sounds, never freed: Windows plays from this memory.
-@derive(Copy) pub struct Chimes { shutter: u64, drop: u64, start: u64, stop: u64, mark: u64 }
 
 @derive(Copy, Eq) pub enum Sound { Clip, Screenshot, Start, Stop, Mark }
 
-/// The number a request has for a sound.
+/// The number a request has for a sound, as in `clip.SOUNDS`.
 pub fn sound_of(n: u64) -> Sound { match n { 1 => .Screenshot, 2 => .Start, 3 => .Stop, 4 => .Mark, _ => .Clip } }
 
-pub fn Chimes.new() -> Chimes needs { win.Os } { Chimes { shutter: in_memory(SHUTTER), drop: in_memory(DROP), start: in_memory(START), stop: in_memory(STOP), mark: in_memory(MARK) } }
+priv fn number(s: Sound) -> u64 { match s { .Clip => 0, .Screenshot => 1, .Start => 2, .Stop => 3, .Mark => 4 } }
+
+/// One sound. `base` is a copy of Vial's and `mine` of the user's, read from `file`, if there is one that
+/// can be played. Windows plays from these copies, so Vial's are never freed.
+priv struct Chime { base: u64, file: str = "", own: Vec<u8> = [], mine: u64 = 0 }
+
+pub struct Chimes { all: Vec<Chime> }
+
+pub fn Chimes.new(s: clip.Settings) -> Chimes needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let c = Chimes { all: [] }
+    for n in 0..clip.SOUNDS.len() { c.all.push(Chime { base: vial_sound(n, { wav => in_memory(wav) }) }) }
+    c.follow(s)
+    c
+}
+
+/// Reads the sounds of the user's own that are new in `s`. A file that cannot be played leaves Vial's.
+pub fn Chimes.follow(mut c: Chimes, s: clip.Settings) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    for n in 0..c.all.len() {
+        let file = s.sound_file(n)
+        if c.all[n].file == file { continue }
+        let own: Vec<u8> = if file.len() == 0 { [] } else { try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => [] } }
+        if !clip.plain_wav(own.view_of()) { own = [] }
+        let base = c.all[n].base
+        let old = c.all[n].mine
+        if old != 0 {
+            // Windows may still be playing from it.
+            let _ = win.Api.play_sound(0, 0, 0)
+            win.Api.mem_free(old)
+        }
+        let mine = if own.len() > 0 { in_memory(own.view_of()) } else { 0 }
+        c.all[n] = Chime { base, file, own, mine }
+    }
+}
 
 /// Plays a sound, if it is on. Recordings and marks are as loud as clips.
 pub fn Chimes.play(c: Chimes, s: clip.Settings, which: Sound) needs { win.Os, std.Unsafe } {
-    if which == .Screenshot { if s.screenshot_sound { play_wav(c.shutter, SHUTTER, s.screenshot_volume) }; return }
-    if !s.clip_sound { return }
-    match which {
-        .Start => play_wav(c.start, START, s.clip_volume)
-        .Stop => play_wav(c.stop, STOP, s.clip_volume)
-        .Mark => play_wav(c.mark, MARK, s.clip_volume)
-        _ => play_wav(c.drop, DROP, s.clip_volume)
-    }
+    let screenshot = which == .Screenshot
+    if !(if screenshot { s.screenshot_sound } else { s.clip_sound }) { return }
+    let volume = if screenshot { s.screenshot_volume } else { s.clip_volume }
+    let n = number(which)
+    if c.all[n].mine != 0 { play_wav(c.all[n].mine, c.all[n].own.view_of(), volume) } else { let base = c.all[n].base; let _ = vial_sound(n, { wav => play_wav(base, wav, volume); 0 }) }
 }
+
+/// What `f` makes of Vial's own sound for number `n`.
+priv fn vial_sound(n: u64, f: |[u8]| -> u64) -> u64 { match n { 1 => f(SHUTTER), 2 => f(START), 3 => f(STOP), 4 => f(MARK), _ => f(DROP) } }
 
 /// Plays `wav` from `memory`, its copy, at `volume` percent.
 priv fn play_wav(memory: u64, wav: [u8], volume: u32) needs { win.Os, std.Unsafe } {
@@ -46,4 +76,24 @@ priv fn in_memory(wav: [u8]) -> u64 needs { win.Os } {
     let p = win.zalloc(wav.len())
     let _ = win.Api.copy_in(p, wav, wav.len())
     p
+}
+
+test "a sound the user picks plays in place of Vial's, until it is taken away" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
+        let pcm: Vec<u8> = []
+        for _ in 0..800u64 { pcm.push(0x10); pcm.push(0x27) }
+        let wav = clip.chime_of(pcm.view_of(), 8000, 1)
+        let path = "vial-chime-test.wav"
+        let _ = try { std.sys.Fs.write(path, wav.clone())?; true } catch { std.sys.IoError { .. } => false }
+        let s = clip.Settings {}
+        let c = Chimes.new(s)
+        assert c.all[0].mine == 0 && c.all.len() == 5
+        s.clip_file = path.clone()
+        c.follow(s)
+        assert c.all[0].mine != 0 && c.all[0].own.len() == wav.len() && c.all[1].mine == 0
+        s.clip_file = ""
+        c.follow(s)
+        assert c.all[0].mine == 0 && c.all[0].own.len() == 0
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    } }
 }

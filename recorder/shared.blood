@@ -27,7 +27,12 @@ pub struct Control {
     pub heard: i64 = 0
     /// Whether the marks task waits for a game to report.
     pub hearing: bool = false
+    /// The longest clip the Stream Deck's keys ask for, in seconds.
+    pub deck: u32 = 0
 }
+
+/// How far back to hold, in seconds.
+pub fn Control.held(c: Control) -> u32 { c.settings.held(c.deck) }
 
 pub struct Shared {
     pub control: std.sync.Mutex<Control>

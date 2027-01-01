@@ -3,7 +3,7 @@ namespace clip
 
 @derive(std.Json, Eq)
 pub struct Settings {
-    /// How much history to hold: the longest clip.
+    /// Only older versions read this: how far back they hold. Now that follows the hotkeys (`held`).
     pub seconds: u32 = 120
     /// Low, Medium and High are 0 to 2; 3 is `Custom`, made of the three below.
     pub quality: u32 = 2
@@ -35,6 +35,13 @@ pub struct Settings {
     pub clip_volume: u32 = 50
     pub screenshot_sound: bool = true
     pub screenshot_volume: u32 = 75
+    /// Sounds of the user's own in place of Vial's, in the order of `SOUNDS`: files the window made of
+    /// what they picked (`chime_of`). Empty for Vial's.
+    pub clip_file: str = ""
+    pub screenshot_file: str = ""
+    pub start_file: str = ""
+    pub stop_file: str = ""
+    pub mark_file: str = ""
     /// Up to 0.1.2, one switch for both sounds. `read` carries it over.
     pub chime: bool = true
     pub autostart: bool = true
@@ -59,6 +66,8 @@ pub struct Settings {
     pub show_kills: bool = true
     pub show_assists: bool = true
     pub show_deaths: bool = true
+    /// What the last smaller copy of a clip was made with.
+    pub shrink: Shrink = Shrink {}
 }
 
 /// Whether the library shows such marks.
@@ -74,6 +83,15 @@ pub fn Settings.toggle_shown(mut s: Settings, what: What) {
         .Assist => s.show_assists = !s.show_assists
         .Death => s.show_deaths = !s.show_deaths
     }
+}
+
+/// The user's own sound for number `n` of `SOUNDS`, or empty for Vial's.
+pub fn Settings.sound_file(s: Settings, n: u64) -> str {
+    match n { 1 => s.screenshot_file.clone(), 2 => s.start_file.clone(), 3 => s.stop_file.clone(), 4 => s.mark_file.clone(), _ => s.clip_file.clone() }
+}
+
+pub fn Settings.set_sound_file(mut s: Settings, n: u64, move file: str) {
+    match n { 1 => s.screenshot_file = file, 2 => s.start_file = file, 3 => s.stop_file = file, 4 => s.mark_file = file, _ => s.clip_file = file }
 }
 
 /// Settings that go well together, for those who would rather not choose each. They follow the
@@ -183,8 +201,8 @@ priv fn fit(lines: u32, display_w: u32, display_h: u32) -> (u32, u32) {
     ((w + 1) & 0xffff_fffe, lines & 0xffff_fffe)
 }
 
-/// What a clip takes in a busy game, in megabytes, with sound. Encoders spend all they are given,
-/// whatever the resolution, frame rate or format; only small pictures cannot use a high quality.
+/// What a clip takes in a busy game, in megabytes, with sound. Busy pictures get all the encoder is
+/// given, whatever the resolution, frame rate or format; calm ones and small ones take less.
 /// `CEILING`, in thousandths of a bit for each pixel, was measured with NVIDIA's encoder.
 pub fn Settings.megabytes(s: Settings, seconds: u32, display_w: u32, display_h: u32) -> u64 {
     let v = s.video(display_w, display_h)
@@ -249,6 +267,24 @@ test "settings from before presets followed the display keep their choice" {
     assert Settings.read(std.json.encode(s)).preset() == .Medium
 }
 
+/// How far back to hold, in seconds: the longest clip a hotkey saves, or a key of the Stream Deck,
+/// which asks for `deck`. A hotkey without keys yet saves nothing.
+pub fn Settings.held(s: Settings, deck: u32) -> u32 {
+    let most = deck
+    for h in s.hotkeys { if h.saves() && h.key != 0 { most = std.num.max(most, h.seconds) } }
+    std.num.clamp(most, SHORTEST_HELD, LONGEST_CLIP)
+}
+
+/// Held even when nothing asks for more, for the clips the tray menu offers.
+priv const SHORTEST_HELD: u32 = 10
+
+test "what is held follows the longest clip asked for" {
+    let s = Settings { hotkeys: [Hotkey { key: 0x75, seconds: 30 }, Hotkey { key: 0x76, seconds: 90 }, Hotkey { key: 0x77, seconds: 300, record: true }, Hotkey { seconds: 500 }] }
+    assert s.held(0) == 90 && s.held(120) == 120 && s.held(5000) == 600
+    s.hotkeys = [Hotkey { mark: true }]
+    assert s.held(0) == 10
+}
+
 test "a clip's size follows the settings" {
     let s = Settings { quality: 3, mbps: 20, height: 1080, fps: 60 }
     assert s.megabytes(60, 2560, 1440) == 151
@@ -272,6 +308,14 @@ test "sounds that were off stay off" {
     s.clip_sound = true
     let again = Settings.read(std.json.encode(s))
     assert again.clip_sound && !again.screenshot_sound
+}
+
+test "sounds of one's own are kept, and Vial's are where none was picked" {
+    let s = Settings.read("{}")
+    assert s.sound_file(0) == "" && s.sound_file(4) == ""
+    s.set_sound_file(2, "C:\\a\\go.wav")
+    let again = Settings.read(std.json.encode(s))
+    assert again.sound_file(2) == "C:\\a\\go.wav" && again.start_file == "C:\\a\\go.wav" && again.sound_file(3) == ""
 }
 
 test "Vial opens after a game until the user says no, and remembers it" {

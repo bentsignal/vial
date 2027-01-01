@@ -6,6 +6,9 @@ priv const SURFACES: u64 = 8
 /// Pictures that may wait for the encoder. It is sometimes busy just when the next one is there.
 priv const QUEUE: u64 = 3
 priv const HR_FALSE: i32 = 1
+/// The finest quantizer H.264 and HEVC may use. At High it took a calm game's clips a third smaller and
+/// left busy ones as they were, and VMAF moved by less than a point.
+priv const FINEST: u32 = 20
 
 pub struct Encoder {
     gpu: Gpu
@@ -23,6 +26,8 @@ pub struct Encoder {
     api: u64
     /// When the last keyframe was asked for.
     key_at: i64 = 0
+    /// Whether everything sent has come out, after `drain`.
+    drained: bool = false
     pub width: u32
     pub height: u32
     pub codec: clip.Codec
@@ -90,6 +95,11 @@ priv fn option(codec: u64, scratch: u64, key: Guid, v: u32) needs { Os, std.Unsa
 }
 
 pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, codec: clip.Codec, base: i64) -> Encoder needs { Os, std.Unsafe } fails { Error } {
+    Encoder.open_kbps(gpu, w, h, fps, mbps * 1000, codec, base)?
+}
+
+/// The same with the bitrate in kilobits per second, as a copy that must fit a size needs.
+pub fn Encoder.open_kbps(gpu: Gpu, w: u32, h: u32, fps: u32, kbps: u32, codec: clip.Codec, base: i64) -> Encoder needs { Os, std.Unsafe } fails { Error } {
     let mft = find_encoder(gpu.luid, codec, true)?
     let scratch = zalloc(256)
     let attrs: u64 = 0
@@ -106,7 +116,7 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, codec: clip.C
 
     let api = query(mft, IID_ICodecAPI)
     if api != 0 {
-        let bps = mbps * 1_000_000
+        let bps = kbps * 1000
         // Variable rate with a ceiling: a still desktop costs almost nothing.
         option(api, scratch, CODECAPI_AVEncCommonRateControlMode, 1)
         option(api, scratch, CODECAPI_AVEncCommonMeanBitRate, bps)
@@ -114,12 +124,15 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, codec: clip.C
         // One keyframe a second: clips start on them.
         option(api, scratch, CODECAPI_AVEncMPVGOPSize, fps)
         option(api, scratch, CODECAPI_AVEncMPVDefaultBPictureCount, 0)
+        // Rate control alone spends the whole rate even where nobody could see the difference.
+        // AV1 counts its quantizers differently.
+        if codec != .Av1 { option(api, scratch, CODECAPI_AVEncVideoMinQP, FINEST) }
     }
 
     let out = media_type()?
     let _ = set_guid(out, MF_MT_MAJOR_TYPE, MFMediaType_Video)
     let _ = set_guid(out, MF_MT_SUBTYPE, subtype(codec))
-    let _ = set_u32(out, MF_MT_AVG_BITRATE, mbps * 1_000_000)
+    let _ = set_u32(out, MF_MT_AVG_BITRATE, kbps * 1000)
     // H.264 High, HEVC Main. AV1 encoders start at Main, 8 bits.
     if codec != .Av1 { let _ = set_u32(out, MF_MT_MPEG2_PROFILE, if codec == .Hevc { 1 } else { 100 }) }
     let input = media_type()?
@@ -208,8 +221,29 @@ pub fn Encoder.poll(mut e: Encoder) -> Vec<Packet> needs { Os, std.Unsafe } fail
         release(event)
         if kind == METransformNeedInput { e.wants += 1 }
         if kind == METransformHaveOutput { if e.output()? is .Some(p) { done.push(p) } }
+        if kind == METransformDrainComplete { e.drained = true }
     }
     e.feed()?
+    move done
+}
+
+/// Says that nothing more will be sent, and returns the frames the encoder still holds.
+pub fn Encoder.drain(mut e: Encoder) -> Vec<Packet> needs { Os, std.Unsafe } fails { Error } {
+    let done: Vec<Packet> = []
+    // What waits in the queue goes first.
+    let tries: u32 = 0
+    while e.queue.len() > 0 && tries < 2000 {
+        for p in move e.poll()? { done.push(move p) }
+        if e.queue.len() > 0 { Api.sleep(1) }
+        tries += 1
+    }
+    ok(Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 1, 0), "finish encoding")?
+    tries = 0
+    while !e.drained && tries < 5000 {
+        for p in move e.poll()? { done.push(move p) }
+        if !e.drained { Api.sleep(1) }
+        tries += 1
+    }
     move done
 }
 

@@ -6,6 +6,12 @@ pub enum Job {
     Scan { folder: str }
     View { path: str }
     Trim { path: str, from: f64, to: f64 }
+    /// Makes a smaller copy of the part from `from` to `to` for the clipboard, under `limit` megabytes
+    /// if that is not 0.
+    /// It goes on while `Inbox.going` is its `id`.
+    Shrink { path: str, from: f64, to: f64, plan: clip.Plan, limit: u32, id: u64 }
+    /// Puts that part in a file of its own for the clipboard.
+    CopyCut { path: str, from: f64, to: f64 }
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
@@ -13,6 +19,8 @@ pub enum Job {
     Builds
     /// Copies clips from a dev build to the released Vial's.
     ToStable { paths: Vec<str> }
+    /// Makes a sound of the user's own of a file they picked, for number `which` of `clip.SOUNDS`.
+    Sound { which: u64, from: str }
 }
 
 pub enum Done {
@@ -20,17 +28,26 @@ pub enum Done {
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
     Trimmed { path: str }
+    /// The smaller copy, and how large it is.
+    Shrunk { path: str, bytes: u64 }
+    NotShrunk { why: str }
+    /// The part of a clip to copy is ready to go on the clipboard.
+    CutReady { path: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     Builds { stable: Option<Release>, found: Vec<Build> }
     NoBuilds { why: str }
     /// How many were copied, and how many of them were there already.
     ToStable { copied: u64, there: u64, failed: u64 }
+    /// The sound made of what the user picked, as Vial plays it.
+    Sound { which: u64, file: str }
     Failed { why: str }
 }
 
 pub struct Inbox {
     pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
+    /// How far a smaller copy is, in thousandths, and the one that is wanted: another stops.
+    pub shrunk: u64 = 0, pub going: u64 = 0
     /// The files whose thumbnails are missing, most wanted first, and those being made.
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
@@ -130,6 +147,13 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
         .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .Shrink { path, from, to, plan, limit, id } => try {
+            if !along(d, id, 0.0) { return .NotShrunk("Stopped") }
+            let made = shrink(path, from, to, plan, limit, copies_folder(), { f => along(d, id, f) })?
+            let bytes = try { std.sys.Fs.stat(made)?.len } catch { std.sys.IoError { .. } => 0 }
+            Done.Shrunk { path: made, bytes }
+        } catch { ShrinkError { why } => .NotShrunk(why) }
+        .CopyCut { path, from, to } => try { Done.CutReady(copy_cut(path, from, to, copies_folder())?) } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }
@@ -141,6 +165,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             }
             .ToStable { copied, there, failed }
         }
+        .Sound { which, from } => make_sound(which, from)
         .Builds => try { let (stable, found) = list_builds()?; Done.Builds { stable, found } } catch { win.Error { what, .. } => .NoBuilds("Could not ${what}") }
         .Fetch(release) => try {
             Done.Fetched(fetch(release, { n => note(d, n) })?)
@@ -149,6 +174,28 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             std.sys.IoError { .. } => .Failed("Could not save the update")
         }
     }
+}
+
+/// Records how far a smaller copy is. False when it is time to stop.
+priv fn along(d: Desk, id: u64, f: f64) -> bool {
+    d.inbox.with { mut i =>
+        if i.going == id { i.shrunk = (std.num.clamp(f, 0.0, 1.0) * 1000.0).to_u64() }
+        i.going == id && !i.quit
+    }
+}
+/// A sound fit to answer a press, of the file at `from`, in a folder of its own: the recorder reads it
+/// again only when its name is new.
+priv fn make_sound(which: u64, from: str) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let heard = try { win.hear(from, clip.CHIME_SECONDS)? } catch { win.Error { .. } => return .Failed("Vial cannot play that file. Try a WAV or MP3.") }
+    let wav = clip.chime_of(heard.pcm.view_of(), heard.rate, heard.channels)
+    if wav.len() == 0 { return .Failed("Nothing can be heard in that file") }
+    let folder = "${win.sounds_folder()}\\${win.now()}"
+    let file = "${folder}\\${clip.chime_name(from)}.wav"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(file, wav)?
+        Done.Sound { which, file }
+    } catch { std.sys.IoError { .. } => .Failed("Could not keep the sound") }
 }
 
 /// Records how much of an update has arrived. False when it is time to stop.
