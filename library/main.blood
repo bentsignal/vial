@@ -83,7 +83,7 @@ priv fn window(d: Desk, update: bool, raise: bool, open: str) -> u8 needs { win.
             if msg is .Search { cmds.focus(search_field()) }
             if msg is .Rename { let here = s.open.is_some(); s.start_naming(here); cmds.focus(if here { title_field() } else { name_field() }) }
             // At once, so that the window is drawn with it: the crop keeps up with the pointer.
-            if msg is .CropDrag { .. } { s.crop(msg); s.dirty = true } else { s.messages.push(msg) }
+            if msg is .CropDrag { .. } | .CropLet { s.crop(msg); s.dirty = true } else { s.messages.push(msg) }
         })
         if !on { break }
         if s.host == 0 {

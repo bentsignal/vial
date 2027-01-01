@@ -573,7 +573,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) -> Tip {
                         if o.cropping {
                             v.rect("grab", ui.Box { h: .Fill })
                             // Letting go needs nothing: the last move put the crop where it is.
-                            v.on_drag({ e => if e.kind is .Start | .Move { .Some(cropped_by(e)) } else { .None } })
+                            v.on_drag({ e => if e.kind is .Start | .Move { .Some(cropped_by(e)) } else { .Some(.CropLet) } })
                         }
                     }
                 }
